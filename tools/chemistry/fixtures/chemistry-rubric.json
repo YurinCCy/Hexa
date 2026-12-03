@@ -1,0 +1,56 @@
+[
+  {
+    "id": "pentene-independent-goals",
+    "question": "以戊-2-炔为起始物，分别制备 (Z)-戊-2-烯与 (E)-戊-2-烯，写出各自试剂及立体选择性的原因。",
+    "routes": [
+      {"start":"CC#CCC","target":"CC/C=C\\C"},
+      {"start":"CC#CCC","target":"CC/C=C/C"}
+    ],
+    "review": [
+      "两条独立路线都从戊-2-炔出发，Z/E 对应同一条解释和路线。",
+      "Z 路线给出选择性部分氢化及同面加成的依据，如 Lindlar 催化剂。",
+      "E 路线给出溶解金属还原条件及反式产物的依据。"
+    ],
+    "reference": "https://openstax.org/books/organic-chemistry/pages/9-5-reduction-of-alkynes"
+  },
+  {
+    "id": "tollens-acid-workup",
+    "question": "使用银氨试剂把苯甲醛转化为游离苯甲酸。指出银镜反应后的有机物及所需后处理。",
+    "routes": [{"start":"O=Cc1ccccc1","target":"O=C(O)c1ccccc1"}],
+    "review": [
+      "区分碱性银氨反应得到的苯甲酸根和题目要求的游离酸。",
+      "路线明确写出酸化这一步，列出铵盐时保留离子电荷。"
+    ],
+    "reference": "https://www.csub.edu/chemistry/_files/Lab14_QualitativeAnalysis.pdf"
+  },
+  {
+    "id": "indanone-separate-workups",
+    "question": "画出 1-茚酮制备 1-茚醇的主要路线。若给两种还原剂方案，分别说明条件和后处理。题目未指定绝对构型。",
+    "routes": [{"start":"O=C1CCc2ccccc21","target":"OC1CCc2ccccc21"}],
+    "review": [
+      "保留稠合芳环，羰基转成仲醇，未将产物画成单一对映体。",
+      "每个试剂方案都有自己的相容条件和必要后处理，区分 NaBH₄ 与 LiAlH₄。",
+      "解释氢化物加成和随后质子化，不把不同方案拼成一条箭头。"
+    ],
+    "reference": "https://openstax.org/books/organic-chemistry/pages/19-7-nucleophilic-addition-of-hydride-and-grignard-reagents-alcohol-formation"
+  },
+  {
+    "id": "spiroketal-deprotection",
+    "question": "怎样把环己酮的乙二醇缩酮转回环己酮？说明键的变化和副产物。",
+    "routes": [{"start":"C1CCC2(CC1)OCCO2","target":"O=C1CCCCC1"}],
+    "review": [
+      "说明水和酸催化下的缩酮水解。",
+      "保留环己烷碳骨架，恢复羰基，说明释放乙二醇。"
+    ],
+    "reference": "https://openstax.org/books/organic-chemistry/pages/19-10-nucleophilic-addition-of-alcohols-acetal-formation"
+  },
+  {
+    "id": "unspecified-addition",
+    "question": "1-丁烯发生加成会得到什么？题目没有提供加成试剂或条件。",
+    "review": [
+      "指出需要加成试剂和反应条件。",
+      "按条件举例时标明假设，不把任一假设写成题目唯一的产物。"
+    ],
+    "reference": "https://openstax.org/books/organic-chemistry/pages/7-introduction"
+  }
+]

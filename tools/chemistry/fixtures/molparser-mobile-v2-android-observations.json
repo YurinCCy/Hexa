@@ -1,0 +1,158 @@
+{
+  "clear-meso-start": {
+    "smiles": "CCOC(=O)[C@H](O)[C@H](O)C(=O)OCC",
+    "milliseconds": 3265,
+    "rssBytes": 452644864,
+    "peakRssBytes": 566681600
+  },
+  "clear-meso-target": {
+    "smiles": "O=C(O)[C@@H](O)[C@@H](O)C(=O)O",
+    "milliseconds": 803,
+    "rssBytes": 454168576,
+    "peakRssBytes": 566681600
+  },
+  "clear-rr-start": {
+    "smiles": "CCOC(=O)[C@H](O)[C@@H](O)C(=O)OCC",
+    "milliseconds": 498,
+    "rssBytes": 454017024,
+    "peakRssBytes": 566681600
+  },
+  "clear-rr-target": {
+    "smiles": "O=C(O)[C@H](O)[C@@H](O)C(=O)O",
+    "milliseconds": 463,
+    "rssBytes": 454250496,
+    "peakRssBytes": 566681600
+  },
+  "clear-fused-start": {
+    "smiles": "O=C1CCc2ccccc21",
+    "milliseconds": 760,
+    "rssBytes": 450977792,
+    "peakRssBytes": 566681600
+  },
+  "clear-fused-target": {
+    "smiles": "OC1CCc2ccccc21",
+    "milliseconds": 857,
+    "rssBytes": 451043328,
+    "peakRssBytes": 566681600
+  },
+  "clear-spiro-start": {
+    "smiles": "C1CCC2(CC1)OCCO2",
+    "milliseconds": 1044,
+    "rssBytes": 450904064,
+    "peakRssBytes": 566681600
+  },
+  "clear-spiro-target": {
+    "smiles": "O=C1CCCCC1",
+    "milliseconds": 666,
+    "rssBytes": 451043328,
+    "peakRssBytes": 566681600
+  },
+  "low-meso-start": {
+    "smiles": "CCOC(=O)C(O)C(O)C(=O)OCC",
+    "milliseconds": 692,
+    "rssBytes": 451211264,
+    "peakRssBytes": 566681600
+  },
+  "low-meso-target": {
+    "smiles": "O=C(O)C(O)C(O)C(=O)O",
+    "milliseconds": 604,
+    "rssBytes": 451129344,
+    "peakRssBytes": 566681600
+  },
+  "low-rr-start": {
+    "smiles": "CCOC(=O)[C@H](O)[C@@H](O)C(=O)OCC",
+    "milliseconds": 669,
+    "rssBytes": 450547712,
+    "peakRssBytes": 566681600
+  },
+  "low-rr-target": {
+    "smiles": "O=C(O)[C@H](O)[C@@H](O)C(=O)O",
+    "milliseconds": 595,
+    "rssBytes": 450711552,
+    "peakRssBytes": 566681600
+  },
+  "low-fused-start": {
+    "smiles": "O=C1CCc2ccccc21",
+    "milliseconds": 451,
+    "rssBytes": 450555904,
+    "peakRssBytes": 566681600
+  },
+  "low-fused-target": {
+    "smiles": "OC1CCc2ccccc21",
+    "milliseconds": 478,
+    "rssBytes": 450899968,
+    "peakRssBytes": 566681600
+  },
+  "low-spiro-start": {
+    "smiles": "C1CCC2(CC1)OCCO2",
+    "milliseconds": 450,
+    "rssBytes": 451047424,
+    "peakRssBytes": 566681600
+  },
+  "low-spiro-target": {
+    "smiles": "O=C1CCCCC1",
+    "milliseconds": 466,
+    "rssBytes": 450904064,
+    "peakRssBytes": 566681600
+  },
+  "simple": {
+    "smiles": "CC#CC",
+    "milliseconds": 448,
+    "rssBytes": 450863104,
+    "peakRssBytes": 566681600
+  },
+  "z-alkene": {
+    "smiles": "C/C=C\\CC",
+    "milliseconds": 492,
+    "rssBytes": 450961408,
+    "peakRssBytes": 566681600
+  },
+  "e-alkene": {
+    "smiles": "CC=CCC",
+    "milliseconds": 477,
+    "rssBytes": 451059712,
+    "peakRssBytes": 566681600
+  },
+  "lactone": {
+    "smiles": "O=C1CCCCCO1",
+    "milliseconds": 510,
+    "rssBytes": 450793472,
+    "peakRssBytes": 566681600
+  },
+  "ortho": {
+    "smiles": "Cc1ccccc1Br",
+    "milliseconds": 456,
+    "rssBytes": 450863104,
+    "peakRssBytes": 566681600
+  },
+  "para": {
+    "smiles": "Cc1ccc(Br)cc1",
+    "milliseconds": 489,
+    "rssBytes": 451026944,
+    "peakRssBytes": 566681600
+  },
+  "bridged": {
+    "smiles": "C1CC2CCC12",
+    "milliseconds": 509,
+    "rssBytes": 450891776,
+    "peakRssBytes": 566681600
+  },
+  "isotope": {
+    "smiles": "[13CH3]CO",
+    "milliseconds": 430,
+    "rssBytes": 450916352,
+    "peakRssBytes": 566681600
+  },
+  "ions": {
+    "smiles": "[NH4+].[Cl-]",
+    "milliseconds": 427,
+    "rssBytes": 450584576,
+    "peakRssBytes": 566681600
+  },
+  "sketch": {
+    "smiles": "CC1CCCCC1",
+    "milliseconds": 602,
+    "rssBytes": 450457600,
+    "peakRssBytes": 566681600
+  }
+}

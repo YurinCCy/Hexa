@@ -1,0 +1,62 @@
+{
+  "CDK_Depict_30_313": {
+    "smiles": "Cl[Si]1=N[Si](=N[Si](=N1)Cl)Cl",
+    "milliseconds": 16518,
+    "rssBytes": 2055942144
+  },
+  "CDK_Depict_16_69": {
+    "smiles": "CON(OC)P=O",
+    "milliseconds": 9839,
+    "rssBytes": 2060455936
+  },
+  "CDK_Depict_17_32": {
+    "smiles": "CC(C)[C@@]1(CC[C@](C)(CC=O)[C@H]1/C=C/[C@@H](C)O)O",
+    "milliseconds": 18152,
+    "rssBytes": 2071216128
+  },
+  "CDK_Depict_18_33": {
+    "smiles": "C=1=C(C(=S)SN1)Cl",
+    "milliseconds": 13314,
+    "rssBytes": 2074951680
+  },
+  "CDK_Depict_12_58": {
+    "smiles": "CC(=O)SSC(C(C)(C(=O)Cl)Cl)Cl",
+    "milliseconds": 13262,
+    "rssBytes": 2075017216
+  },
+  "CDK_Depict_30_207": {
+    "smiles": "CC1=PPP=P1",
+    "milliseconds": 9287,
+    "rssBytes": 2075103232
+  },
+  "CDK_Depict_46_99": {
+    "smiles": "C#CC(=NC=N)CCO",
+    "milliseconds": 8298,
+    "rssBytes": 2075279360
+  },
+  "CDK_Depict_33_179": {
+    "smiles": "C[C@H](NC=O)NC(=O)P(CC1=CC2=CC=CC=C2C=C1)NC(=O)CN",
+    "milliseconds": 9971,
+    "rssBytes": 2075639808
+  },
+  "CDK_Depict_18_100": {
+    "smiles": "C=CC([2H])([2H])OC([2H])([2H])CC",
+    "milliseconds": 8866,
+    "rssBytes": 2076098560
+  },
+  "CDK_Depict_28_148": {
+    "smiles": "C=C1CC2CC1OO2",
+    "milliseconds": 8590,
+    "rssBytes": 2076102656
+  },
+  "CDK_Depict_10_31": {
+    "smiles": "C([2H])([2H])=C1C([2H])([2H])CC1",
+    "milliseconds": 9784,
+    "rssBytes": 2076106752
+  },
+  "CDK_Depict_30_100": {
+    "smiles": "S=[Si]1[Si](=S)[Si](=S)[Si]1=S",
+    "milliseconds": 9302,
+    "rssBytes": 2076110848
+  }
+}

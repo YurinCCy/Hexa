@@ -1,0 +1,98 @@
+{
+  "pentene-independent-goals": {
+    "markdown": "**结论**：由戊-2-炔制备 Z-戊-2-烯时，要把炔烃进行顺式半加氢（Lindlar 催化）；制备 E-戊-2-烯时，则要用溶解金属还原，使炔烃发生反式半加氢（Na/NH₃(l)）。两条路线都保留了原来的碳骨架，区别只在于加氢的立体选择性。\n\n**路线 A（Z-戊-2-烯）**\n- 试剂：H₂，Lindlar 催化剂（Pd/CaCO₃ 用醋酸铅处理并用喹啉部分毒化），常压或低压。\n- 立体化学依据：H₂ 在毒化的钯表面发生顺式加成，两个氢加在炔键的同一侧，因此得到 Z 构型。\n\n**路线 B（E-戊-2-烯）**\n- 试剂：Na（或 Li）的液氨溶液（NH₃(l)），常加少量醇或 NH₄Cl 作为质子源，低温。\n- 立体化学依据：溶解金属还原经乙烯基阴离子和自由基负离子中间体，质子化时反式加成占优势，因此得到 E 构型。\n\n如果要求高 E/Z 选择性，可以用 1,2-二溴戊烷经两次消除等方式替代，但按教材标准答案，Na/NH₃(l) 就足以完成 B 路线。",
+    "route": {
+      "start": {
+        "name": "戊-2-炔",
+        "smiles": "CCC#CC"
+      },
+      "steps": [
+        {
+          "reaction": "Lindlar 催化半加氢（顺式加成）",
+          "conditions": "H₂，Lindlar 催化剂，常压或低压",
+          "product": {
+            "name": "Z-戊-2-烯",
+            "smiles": "CC/C=C\\C"
+          }
+        },
+        {
+          "reaction": "溶解金属还原（反式加成）",
+          "conditions": "Na/NH₃(l)，低温，可加少量醇",
+          "product": {
+            "name": "E-戊-2-烯",
+            "smiles": "CC/C=C/C"
+          }
+        }
+      ]
+    }
+  },
+  "tollens-acid-workup": {
+    "markdown": "**结论**：苯甲醛用 Tollens 试剂（银氨溶液）氧化，先生成苯甲酸铵，**必须酸化后处理**才得到游离苯甲酸。\n\n**反应机理**：\n- Tollens 试剂的活性物种是 [Ag(NH₃)₂]⁺。醛基 C—H 键被氧化，首先生成羧酸铵。\n- Ag⁺ 被还原为金属银，故有银镜。\n- 苯甲醛无 α-H，不会发生自身缩合等副反应，氧化选择性好，醛基被氧化为羧基，苯环不受影响。\n\n**课堂合成图（要点）**：\n1. **氧化**：苯甲醛与银氨溶液在水浴温热下反应，生成苯甲酸铵和银镜。反应式写作：\n   `PhCHO + 2[Ag(NH3)2]OH → PhCOONH4 + 2Ag↓ + 3NH3 + H2O`\n   该产物须标为苯甲酸铵，不能直接画游离酸。\n2. **后酸化（必要步骤）**：过滤除去银镜，滤液用稀盐酸或稀硫酸酸化至酸性，苯甲酸析出；过滤、水洗、重结晶。\n3. **注意**：Tollens 试剂现配现用，避免久置生成雷爆性银氮化物；银镜用稀硝酸洗涤除去。",
+    "route": {
+      "start": {
+        "name": "苯甲醛",
+        "smiles": "O=Cc1ccccc1"
+      },
+      "steps": [
+        {
+          "reaction": "Tollens 氧化（银镜反应）",
+          "conditions": "新鲜配制的银氨溶液 [Ag(NH₃)₂]OH，水浴温热",
+          "product": {
+            "name": "苯甲酸铵",
+            "smiles": "O=C([O-])c1ccccc1.N"
+          }
+        },
+        {
+          "reaction": "酸化后处理",
+          "conditions": "过滤除去银，滤液用稀盐酸/稀硫酸酸化至 pH<3，析出、过滤、水洗、重结晶",
+          "product": {
+            "name": "苯甲酸",
+            "smiles": "O=C(O)c1ccccc1"
+          }
+        }
+      ]
+    }
+  },
+  "indanone-separate-workups": {
+    "label": "3",
+    "markdown": "**3. 1-茚酮还原为 1-茚醇**\n\n- **核心转化**：将五元环酮的 C=O 还原为仲醇 CH-OH，芳环保持不变。\n- **试剂**：NaBH₄ 温和、选择性好；LiAlH₄ 也可。\n- **后处理**：加水淬灭、用稀酸处理，萃取得到醇。目标结构未标注立体化学，故产物为外消旋体。",
+    "route": {
+      "start": {
+        "name": "1-茚酮",
+        "smiles": "O=C1CCc2ccccc12"
+      },
+      "steps": [
+        {
+          "reaction": "选择性还原酮羰基为醇，保留芳环",
+          "conditions": "NaBH₄/MeOH，0–25 °C；或 LiAlH₄/THF，0 °C",
+          "product": {
+            "name": "1-茚醇",
+            "smiles": "OC1CCc2ccccc12"
+          }
+        }
+      ]
+    },
+    "synthesis": true
+  },
+  "spiroketal-deprotection": {
+    "label": "4",
+    "markdown": "这是把环己酮的乙二醇缩酮脱保护，得到环己酮。缩酮在酸性水溶液中水解，断裂两个 C–O 缩酮键，释放出乙二醇并再生酮羰基。",
+    "route": {
+      "start": {
+        "name": "环己酮乙二醇缩酮（1,4-二氧杂螺[4.5]癸烷）",
+        "smiles": "C1CCC2(CC1)OCCO2"
+      },
+      "steps": [
+        {
+          "reaction": "缩酮水解（脱保护）",
+          "conditions": "用稀盐酸或稀硫酸水溶液（有时加少量 THF 或乙醇助溶），加热；缩酮水解成酮和乙二醇",
+          "product": {
+            "name": "环己酮",
+            "smiles": "O=C1CCCCC1"
+          }
+        }
+      ]
+    },
+    "synthesis": true
+  }
+}

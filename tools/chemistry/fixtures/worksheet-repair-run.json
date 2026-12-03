@@ -1,0 +1,41 @@
+{
+  "fixture": "worksheet-low.jpg",
+  "question": "2",
+  "scope": "student-confirmed-both-endpoints",
+  "trials": [
+    {
+      "elapsedMs": 12123,
+      "routeDisplayed": false,
+      "chatCalls": 1,
+      "measurements": [
+        "repair_answer prompt_tokens=1075 completion_tokens=534",
+        "repair_answer elapsed_ms=5648"
+      ]
+    },
+    {
+      "elapsedMs": 10575,
+      "routeDisplayed": false,
+      "chatCalls": 2,
+      "measurements": [
+        "repair_answer prompt_tokens=1209 completion_tokens=546",
+        "repair_answer elapsed_ms=4836",
+        "repair_retry prompt_tokens=1224 completion_tokens=510",
+        "repair_retry elapsed_ms=4218"
+      ]
+    },
+    {
+      "elapsedMs": 13418,
+      "routeDisplayed": true,
+      "chatCalls": 1,
+      "measurements": [
+        "repair_answer prompt_tokens=1201 completion_tokens=403",
+        "repair_answer elapsed_ms=5259"
+      ]
+    }
+  ],
+  "shown": {
+    "start": "CCOC(=O)[C@H](O)[C@@H](O)C(=O)OCC",
+    "target": "O=C(O)[C@H](O)[C@@H](O)C(=O)O",
+    "referenceMatches": true
+  }
+}

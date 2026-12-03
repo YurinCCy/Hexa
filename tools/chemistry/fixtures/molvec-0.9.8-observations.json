@@ -1,0 +1,132 @@
+{
+  "clear-meso-start": {
+    "smiles": "CCOC(C(C(C)(C(OCC)=O)O)OC)=O",
+    "milliseconds": 3109,
+    "heapBytes": 87276952
+  },
+  "clear-meso-target": {
+    "smiles": "OB(C(C(O)=O)O)C(O)=O",
+    "milliseconds": 573,
+    "heapBytes": 43691528
+  },
+  "clear-rr-start": {
+    "smiles": "CCOC(C(C)(N(C(OCC)=O)O)O)=O",
+    "milliseconds": 395,
+    "heapBytes": 159034888
+  },
+  "clear-rr-target": {
+    "smiles": "OC(C(C(O)=O)=O)C(O)=O",
+    "milliseconds": 370,
+    "heapBytes": 105033224
+  },
+  "clear-fused-start": {
+    "smiles": "O=C1c2ccccc2CC1",
+    "milliseconds": 163,
+    "heapBytes": 132296200
+  },
+  "clear-fused-target": {
+    "smiles": "OC1c2ccccc2CC1",
+    "milliseconds": 118,
+    "heapBytes": 157462024
+  },
+  "clear-spiro-start": {
+    "smiles": "C1OC2(CCCCC2)OC1",
+    "milliseconds": 118,
+    "heapBytes": 178433544
+  },
+  "clear-spiro-target": {
+    "smiles": "O=C1CCCCC1",
+    "milliseconds": 90,
+    "heapBytes": 199405064
+  },
+  "low-meso-start": {
+    "smiles": null,
+    "milliseconds": 112,
+    "heapBytes": 64871408
+  },
+  "low-meso-target": {
+    "smiles": null,
+    "milliseconds": 70,
+    "heapBytes": 92134384
+  },
+  "low-rr-start": {
+    "smiles": null,
+    "milliseconds": 146,
+    "heapBytes": 126737392
+  },
+  "low-rr-target": {
+    "smiles": null,
+    "milliseconds": 75,
+    "heapBytes": 152951792
+  },
+  "low-fused-start": {
+    "smiles": null,
+    "milliseconds": 69,
+    "heapBytes": 169729008
+  },
+  "low-fused-target": {
+    "smiles": null,
+    "milliseconds": 85,
+    "heapBytes": 184409072
+  },
+  "low-spiro-start": {
+    "smiles": "C(CC1)CC11CCCCC1",
+    "milliseconds": 59,
+    "heapBytes": 200137712
+  },
+  "low-spiro-target": {
+    "smiles": "OC1CCCCC1",
+    "milliseconds": 106,
+    "heapBytes": 62434336
+  },
+  "simple": {
+    "smiles": "CCC#CC",
+    "milliseconds": 80,
+    "heapBytes": 76065824
+  },
+  "z-alkene": {
+    "smiles": "CCC1=C(C)C2C1C2",
+    "milliseconds": 68,
+    "heapBytes": 92843040
+  },
+  "e-alkene": {
+    "smiles": "CC/C=C/C",
+    "milliseconds": 52,
+    "heapBytes": 107523104
+  },
+  "lactone": {
+    "smiles": "O=C1OCCCCC1",
+    "milliseconds": 69,
+    "heapBytes": 127446048
+  },
+  "ortho": {
+    "smiles": "Cc1ccccc1Br",
+    "milliseconds": 72,
+    "heapBytes": 147368992
+  },
+  "para": {
+    "smiles": "Cc(cc1)ccc1Br",
+    "milliseconds": 65,
+    "heapBytes": 166243360
+  },
+  "bridged": {
+    "smiles": "C(C1)C2C1CC2",
+    "milliseconds": 29,
+    "heapBytes": 177777696
+  },
+  "isotope": {
+    "smiles": "CCO",
+    "milliseconds": 99,
+    "heapBytes": 51633312
+  },
+  "ions": {
+    "smiles": null,
+    "milliseconds": 36,
+    "heapBytes": 62119072
+  },
+  "sketch": {
+    "smiles": "CC1CCCCC1",
+    "milliseconds": 41,
+    "heapBytes": 74701984
+  }
+}

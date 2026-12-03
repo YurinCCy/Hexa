@@ -1,0 +1,77 @@
+[
+  {
+    "revision": "1.3.9",
+    "image": "worksheet-clear.png",
+    "elapsedSeconds": 20,
+    "displayed": [
+      null,
+      [
+        "CCOC(=O)[C@@H](O)[C@@H](O)C(=O)OCC",
+        "OC(=O)[C@@H](O)[C@@H](O)C(=O)O"
+      ],
+      [
+        "O=C1CCc2ccccc21",
+        "OC1CCc2ccccc21"
+      ],
+      [
+        "C1CCC2(CC1)OCCO2",
+        "O=C1CCCCC1"
+      ]
+    ],
+    "chatTokens": null
+  },
+  {
+    "revision": "1.3.9",
+    "image": "worksheet-low.jpg",
+    "elapsedSeconds": 26,
+    "displayed": [
+      null,
+      [
+        "CCOC(=O)[C@@H](O)[C@@H](O)C(=O)OCC",
+        "OC(=O)[C@@H](O)[C@@H](O)C(=O)O"
+      ],
+      [
+        "O=C1CCc2ccccc12",
+        "OC1CCc2ccccc12"
+      ],
+      null
+    ],
+    "chatTokens": null
+  },
+  {
+    "revision": "本轮实测",
+    "image": "worksheet-clear.png",
+    "elapsedSeconds": 28,
+    "displayed": [
+      null,
+      null,
+      [
+        "O=C1CCc2ccccc12",
+        "OC1CCc2ccccc12"
+      ],
+      [
+        "C1CCC2(CC1)OCCO2",
+        "O=C1CCCCC1"
+      ]
+    ],
+    "chatTokens": 20445
+  },
+  {
+    "revision": "本轮实测",
+    "image": "worksheet-low.jpg",
+    "elapsedSeconds": 28,
+    "displayed": [
+      null,
+      null,
+      [
+        "O=C1CCc2ccccc12",
+        "OC1CCc2ccccc12"
+      ],
+      [
+        "C1CCC2(CC1)OCCO2",
+        "O=C1CCCCC1"
+      ]
+    ],
+    "chatTokens": 15129
+  }
+]

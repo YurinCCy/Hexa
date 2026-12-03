@@ -1,0 +1,31 @@
+{
+  "cropSpace": [1540, 1090],
+  "cases": [
+    {"id":"clear-meso-start","category":"multicenter","image":"worksheet-clear.png","crop":[240,195,555,350],"expected":"CCOC(=O)[C@H](O)[C@H](O)C(=O)OCC"},
+    {"id":"clear-meso-target","category":"multicenter","image":"worksheet-clear.png","crop":[945,185,1230,350],"expected":"O=C(O)[C@H](O)[C@H](O)C(=O)O"},
+    {"id":"clear-rr-start","category":"multicenter","image":"worksheet-clear.png","crop":[240,415,555,565],"expected":"CCOC(=O)[C@H](O)[C@@H](O)C(=O)OCC"},
+    {"id":"clear-rr-target","category":"multicenter","image":"worksheet-clear.png","crop":[945,407,1230,570],"expected":"O=C(O)[C@H](O)[C@@H](O)C(=O)O"},
+    {"id":"clear-fused-start","category":"fused","image":"worksheet-clear.png","crop":[320,620,475,795],"expected":"O=C1CCc2ccccc21"},
+    {"id":"clear-fused-target","category":"fused","image":"worksheet-clear.png","crop":[1005,620,1175,795],"expected":"OC1CCc2ccccc21"},
+    {"id":"clear-spiro-start","category":"spiro","image":"worksheet-clear.png","crop":[295,837,500,1013],"expected":"C1CCC2(CC1)OCCO2"},
+    {"id":"clear-spiro-target","category":"spiro","image":"worksheet-clear.png","crop":[990,840,1190,1000],"expected":"O=C1CCCCC1"},
+    {"id":"low-meso-start","category":"low-resolution","image":"worksheet-low.jpg","crop":[240,195,555,350],"expected":"CCOC(=O)[C@H](O)[C@H](O)C(=O)OCC"},
+    {"id":"low-meso-target","category":"low-resolution","image":"worksheet-low.jpg","crop":[945,185,1230,350],"expected":"O=C(O)[C@H](O)[C@H](O)C(=O)O"},
+    {"id":"low-rr-start","category":"low-resolution","image":"worksheet-low.jpg","crop":[240,415,555,565],"expected":"CCOC(=O)[C@H](O)[C@@H](O)C(=O)OCC"},
+    {"id":"low-rr-target","category":"low-resolution","image":"worksheet-low.jpg","crop":[945,407,1230,570],"expected":"O=C(O)[C@H](O)[C@@H](O)C(=O)O"},
+    {"id":"low-fused-start","category":"low-resolution","image":"worksheet-low.jpg","crop":[320,620,475,795],"expected":"O=C1CCc2ccccc21"},
+    {"id":"low-fused-target","category":"low-resolution","image":"worksheet-low.jpg","crop":[1005,620,1175,795],"expected":"OC1CCc2ccccc21"},
+    {"id":"low-spiro-start","category":"low-resolution","image":"worksheet-low.jpg","crop":[295,837,500,1013],"expected":"C1CCC2(CC1)OCCO2"},
+    {"id":"low-spiro-target","category":"low-resolution","image":"worksheet-low.jpg","crop":[990,840,1190,1000],"expected":"O=C1CCCCC1"},
+    {"id":"simple","category":"simple","image":"worksheet-alkenes.png","crop":[358,187,440,345],"expected":"CC#CCC"},
+    {"id":"z-alkene","category":"alkene-stereo","image":"worksheet-alkenes.png","crop":[907,223,1083,349],"expected":"CC/C=C\\C"},
+    {"id":"e-alkene","category":"alkene-stereo","image":"worksheet-alkenes.png","crop":[1182,228,1410,335],"expected":"CC/C=C/C"},
+    {"id":"lactone","category":"heterocycle","image":"worksheet-alkenes.png","crop":[988,405,1186,565],"expected":"O=C1OCCCCC1"},
+    {"id":"ortho","category":"aromatic","image":"worksheet-substituents.png","crop":[892,212,1088,360],"expected":"Cc1ccccc1Br"},
+    {"id":"para","category":"aromatic","image":"worksheet-substituents.png","crop":[1180,213,1415,360],"expected":"Cc1ccc(Br)cc1"},
+    {"id":"bridged","category":"bridged","image":"bridged-norbornane.png","expected":"C1CC2CCC1C2"},
+    {"id":"isotope","category":"isotope","image":"labeled-ethanol.png","expected":"[13CH3]CO"},
+    {"id":"ions","category":"ionic","image":"ammonium-chloride.png","expected":"[NH4+].[Cl-]"},
+    {"id":"sketch","category":"synthetic-sketch","image":"sketch-style-methylcyclohexane.png","expected":"CC1CCCCC1"}
+  ]
+}

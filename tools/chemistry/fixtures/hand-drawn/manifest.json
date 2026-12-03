@@ -1,0 +1,80 @@
+{
+  "cropSpace": [
+    1,
+    1
+  ],
+  "cases": [
+    {
+      "id": "CDK_Depict_30_313",
+      "category": "real-hand-drawn",
+      "image": "CDK_Depict_30_313.png",
+      "expected": "N1=[Si](N=[Si](N=[Si]1Cl)Cl)Cl"
+    },
+    {
+      "id": "CDK_Depict_16_69",
+      "category": "real-hand-drawn",
+      "image": "CDK_Depict_16_69.png",
+      "expected": "CON(OC)P=O"
+    },
+    {
+      "id": "CDK_Depict_17_32",
+      "category": "real-hand-drawn",
+      "image": "CDK_Depict_17_32.png",
+      "expected": "C[C@H](/C=C/[C@@H]1[C@@](CC[C@]1(C(C)C)O)(C)CC=O)O"
+    },
+    {
+      "id": "CDK_Depict_18_33",
+      "category": "real-hand-drawn",
+      "image": "CDK_Depict_18_33.png",
+      "expected": "C1(=S)C(=S=NS1)Cl"
+    },
+    {
+      "id": "CDK_Depict_12_58",
+      "category": "real-hand-drawn",
+      "image": "CDK_Depict_12_58.png",
+      "expected": "CC(=O)SSC(C(C)(C(=O)Cl)Cl)Cl"
+    },
+    {
+      "id": "CDK_Depict_30_207",
+      "category": "real-hand-drawn",
+      "image": "CDK_Depict_30_207.png",
+      "expected": "CC1=PPP=P1"
+    },
+    {
+      "id": "CDK_Depict_46_99",
+      "category": "real-hand-drawn",
+      "image": "CDK_Depict_46_99.png",
+      "expected": "C#CC(=NC=N)CCO"
+    },
+    {
+      "id": "CDK_Depict_33_179",
+      "category": "real-hand-drawn",
+      "image": "CDK_Depict_33_179.png",
+      "expected": "C[C@H](NC=O)NC(=O)P(CC1=CC2=CC=CC=C2C=C1)NC(=O)CN"
+    },
+    {
+      "id": "CDK_Depict_18_100",
+      "category": "real-hand-drawn",
+      "image": "CDK_Depict_18_100.png",
+      "expected": "[2H]C([2H])(CC)OC([2H])([2H])C=C"
+    },
+    {
+      "id": "CDK_Depict_28_148",
+      "category": "real-hand-drawn",
+      "image": "CDK_Depict_28_148.png",
+      "expected": "C=C1CC2CC1OO2"
+    },
+    {
+      "id": "CDK_Depict_10_31",
+      "category": "real-hand-drawn",
+      "image": "CDK_Depict_10_31.png",
+      "expected": "[2H]C(=C1CCC1([2H])[2H])[2H]"
+    },
+    {
+      "id": "CDK_Depict_30_100",
+      "category": "real-hand-drawn",
+      "image": "CDK_Depict_30_100.png",
+      "expected": "[Si]1(=S)[Si](=S)[Si](=S)[Si]1=S"
+    }
+  ]
+}
