@@ -1,5 +1,6 @@
 package dev.hexa.hexa
 
+import android.content.ComponentCallbacks2
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 
@@ -15,5 +16,10 @@ class MainActivity : FlutterActivity() {
         offlineStructure?.close()
         offlineStructure = null
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) offlineStructure?.clearModel()
     }
 }

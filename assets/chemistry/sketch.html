@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'unsafe-inline'; img-src data:">
+  <title>分子结构画布</title>
+  <style>
+    html, body, #editor { width: 100%; height: 100%; margin: 0; overflow: hidden; background: white; }
+    #editor { position: relative; touch-action: none; }
+  </style>
+  <script src="sketch.js" defer></script>
+</head>
+<body>
+  <div id="editor" aria-label="分子结构画布"></div>
+</body>
+</html>

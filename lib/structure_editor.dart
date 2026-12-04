@@ -8,6 +8,7 @@ import 'motion_zoom.dart';
 import 'hexa_typography.dart';
 import 'molecule_canvas.dart';
 import 'molecule_renderer.dart';
+import 'sketch_page.dart';
 
 class StructureEditor extends StatefulWidget {
   const StructureEditor({
@@ -25,6 +26,7 @@ class StructureEditor extends StatefulWidget {
     this.recognizeLabel = '框选并离线识别',
     this.showManualInitially = true,
     this.onEnterName,
+    this.allowSketch = false,
     this.onConfirm,
   });
 
@@ -41,6 +43,7 @@ class StructureEditor extends StatefulWidget {
   final String recognizeLabel;
   final bool showManualInitially;
   final VoidCallback? onEnterName;
+  final bool allowSketch;
   final ValueChanged<String>? onConfirm;
 
   @override
@@ -128,6 +131,24 @@ class _StructureEditorState extends State<StructureEditor> {
     }
   }
 
+  Future<void> _openSketch() async {
+    if (!HexaMotion.canOpenRoute(context)) return;
+    FocusScope.of(context).unfocus();
+    final smiles = await Navigator.of(context).push<String>(
+      MotionPageRoute<String>(
+        reduced: HexaMotion.reduced(context),
+        builder: (_) => SketchPage(
+          draw: widget.draw,
+          initial: _input.text.trim(),
+          scope: widget.instructions,
+          source: _source,
+          confirmLabel: widget.confirmLabel,
+        ),
+      ),
+    );
+    if (mounted && smiles != null) _confirm(smiles);
+  }
+
   void _openSource(Uint8List bytes) {
     if (!HexaMotion.canOpenRoute(context)) return;
     Navigator.of(context).push<void>(
@@ -160,7 +181,9 @@ class _StructureEditorState extends State<StructureEditor> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final hasStructureActions =
-        widget.recognizeReference != null || widget.onEnterName != null;
+        widget.recognizeReference != null ||
+        widget.onEnterName != null ||
+        widget.allowSketch;
     final source = _source;
     final drawing = _drawing;
     final showRedraw = drawing != null || widget.previewInitial;
@@ -320,6 +343,14 @@ class _StructureEditorState extends State<StructureEditor> {
                         OutlinedButton(
                           onPressed: _recognizing ? null : widget.onEnterName,
                           child: const Text('输入物质名称'),
+                        ),
+                      if (widget.allowSketch)
+                        OutlinedButton.icon(
+                          onPressed: _recognizing ? null : _openSketch,
+                          icon: const Icon(Icons.edit_outlined),
+                          label: Text(
+                            _input.text.trim().isEmpty ? '绘图' : '在绘图中编辑',
+                          ),
                         ),
                     ],
                   ),

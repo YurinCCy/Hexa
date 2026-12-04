@@ -5,8 +5,10 @@ import 'dart:io' show HandshakeException, SocketException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hexa/chat_attachment.dart';
 import 'package:hexa/deepseek.dart';
+import 'package:hexa/molecule_renderer.dart';
 import 'package:hexa/synthesis_route.dart';
 import 'package:hexa/worksheet_correction.dart';
+import 'package:hexa/worksheet_scope.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
@@ -16,6 +18,326 @@ void main() {
     {'name': '苯', 'smiles': 'c1ccccc1'},
   ];
   const namedTarget = 'CC(=O)C(CC)Cc1ccccc1';
+
+  test('Recognizes explicit single-target worksheet retries', () {
+    bool matches(String request, String label) =>
+        WorksheetRetryRequest.parse(request)?.matches(label) ?? false;
+    const label = '六、2（目标 2）';
+    expect(matches('我确认的目标结构完全正确。请重算六、2（目标2）', label), isTrue);
+    expect(matches('请重新计算第二题目标二。', label), isTrue);
+    expect(matches('重算六、2（目标1）', label), isFalse);
+    expect(matches('重算五、2（目标2）', label), isFalse);
+    expect(matches('请重算本题。', label), isTrue);
+    expect(WorksheetRetryRequest.parse('请重算收率'), isNull);
+    expect(WorksheetRetryRequest.parse('不用重算第2题'), isNull);
+  });
+
+  test(
+    'Thinking is opt-in and worksheets keep the non-thinking Flash path',
+    () async {
+      final payloads = <Map<String, dynamic>>[];
+      final client = DeepSeekClient(
+        createClient: () => MockClient((request) async {
+          payloads.add(jsonDecode(request.body) as Map<String, dynamic>);
+          if (payloads.length == 4) {
+            return _reply('{"questions":[{"label":"1","synthesis":false}]}');
+          }
+          if (payloads.length > 4) {
+            return _reply('{"answers":[{"label":"1","markdown":"课堂讲解。"}]}');
+          }
+          return _reply('{"markdown":"课堂讲解。"}');
+        }),
+      );
+      for (final mode in DeepSeekAnswerMode.values) {
+        await client.answer(
+          apiKey: 'fixture',
+          mode: mode,
+          messages: const [ChatMessage(ChatRole.user, '解释芳香性')],
+        );
+      }
+      await client.answer(
+        apiKey: 'fixture',
+        mode: DeepSeekAnswerMode.proThinking,
+        messages: _worksheet(),
+      );
+      expect(payloads.take(3).map((body) => body['model']), [
+        'deepseek-flash',
+        'deepseek-flash',
+        'deepseek-v4-pro',
+      ]);
+      expect(payloads.take(3).map((body) => body['thinking']['type']), [
+        'disabled',
+        'enabled',
+        'enabled',
+      ]);
+      expect(payloads.take(3).map((body) => body['reasoning_effort']), [
+        null,
+        'high',
+        'high',
+      ]);
+      for (final body in payloads.skip(3)) {
+        expect(body['model'], 'deepseek-flash');
+        expect(body['thinking']['type'], 'disabled');
+      }
+      expect(payloads.length, greaterThan(3));
+    },
+  );
+
+  test(
+    'A visibly unclear target stays a candidate without asking for a route',
+    () async {
+      final image = _worksheet().single;
+      var calls = 0;
+      final client = DeepSeekClient(
+        createClient: () => MockClient((_) async {
+          calls++;
+          return _reply(
+            '''{"questions":[{"label":"六、1","synthesis":true,
+          "start_smiles":"C=C","targets":[{"smiles":"CCO","structure_unclear":true}]}]}''',
+          );
+        }),
+      );
+      final reply = await client.answer(
+        apiKey: 'fixture',
+        messages: [
+          ChatMessage(ChatRole.user, '只答第一题', attachments: image.attachments),
+        ],
+      );
+      expect(calls, 1);
+      expect(reply.answers.single.route, isNull);
+      expect(reply.answers.single.routeNote, contains('关键结构细节看不清'));
+      expect(reply.answers.single.reviewCandidates?.target?.smiles, 'CCO');
+      expect(
+        reply.toRequestJson(DateTime(2026))['content'],
+        isNot(contains('CCO')),
+      );
+    },
+  );
+
+  test(
+    'Route review uses structured reagents and persists pending status',
+    () async {
+      final client = DeepSeekClient(
+        createClient: () => MockClient(
+          (_) async => _reply(
+            '''
+        {"markdown":"课堂讲解。","route":{"start":{"name":"丙酮","smiles":"CC(=O)C"},
+        "steps":[{"reaction":"还原","reagents":"NaBH₄ 或 LiAlH₄",
+        "product":{"name":"异丙醇","smiles":"CC(O)C"}}]}}
+      '''
+                .trim(),
+          ),
+        ),
+      );
+      final reply = await client.answer(
+        apiKey: 'fixture',
+        messages: const [ChatMessage(ChatRole.user, '绘制还原路线')],
+      );
+      expect(reply.route, isNull);
+      expect(reply.routeReviewPending, isTrue);
+      expect(reply.text, contains('分别核对'));
+      expect(reply.text, isNot(contains('课堂讲解')));
+      expect(reply.toJson()['content'], contains('route_review_pending'));
+    },
+  );
+
+  test(
+    'Structured reaction details survive route rewrites and history JSON',
+    () {
+      const product = MoleculeStructure('乙醇', 'CCO');
+      const step = SynthesisStep(
+        '水合',
+        '酸催化',
+        product,
+        reagents: '水',
+        workup: '分离产物',
+        selectivity: '两端等价',
+        byproducts: '无',
+      );
+      final route = SynthesisRoute(const MoleculeStructure('乙烯', 'C=C'), [
+        step.copyWith(product: const MoleculeStructure('已确认产物', 'CCO')),
+      ]);
+      final reopened = SynthesisRoute.parse(
+        jsonDecode(jsonEncode(route.toJson())),
+      )!.steps.single;
+      expect(reopened.product.name, '已确认产物');
+      expect(
+        reopened.displayConditions,
+        '试剂 水\n酸催化\n后处理 分离产物\n选择性 两端等价\n副产物 无',
+      );
+    },
+  );
+
+  test(
+    'Reads short scope commands, explicit exclusions and combined requests',
+    () {
+      const labels = ['六、1', '六、2', '六、3'];
+      List<String>? select(String text, [List<String> questions = labels]) =>
+          WorksheetScope.parse(text)?.select(questions, (value) => value);
+      expect(select('只答第一题。'), ['六、1']);
+      expect(select('第一题不用做，只做第二题。'), ['六、2']);
+      expect(select('第一题不用做，只做第二题。', ['六、2']), ['六、2']);
+      expect(select('只做第一题。第三题也做。'), ['六、1', '六、3']);
+      expect(select('请完成原图的第一题。'), ['六、1']);
+      expect(select('跳过第二题。'), ['六、1', '六、3']);
+      expect(select('只答第六大题的第1到2小题。'), ['六、1', '六、2']);
+    },
+  );
+
+  test(
+    'Conflicting IDs do not move answers between unscoped worksheet questions',
+    () async {
+      var calls = 0;
+      final client = DeepSeekClient(
+        createClient: () => MockClient((_) async {
+          calls++;
+          if (calls == 1) {
+            return _reply('{"questions":[{"label":"六、1"},{"label":"六、2"}]}');
+          }
+          final answers = [
+            {
+              'label': '六、1',
+              'question_id': calls == 2 ? '2' : '1',
+              'markdown': calls == 2 ? '不应展示' : '一的正文',
+            },
+            {
+              'label': '六、2',
+              'question_id': calls == 2 ? '1' : '2',
+              'markdown': calls == 2 ? '不应展示' : '二的正文',
+            },
+          ];
+          return _reply(jsonEncode({'answers': answers}));
+        }),
+      );
+      final reply = await client.answer(
+        apiKey: 'fixture',
+        messages: _worksheet(),
+      );
+      expect(calls, 3);
+      expect(reply.answers.map((answer) => (answer.label, answer.text)), [
+        ('六、1', '一的正文'),
+        ('六、2', '二的正文'),
+      ]);
+    },
+  );
+
+  test(
+    'A worksheet follow-up retains its valid source beyond the recent window',
+    () async {
+      var calls = 0;
+      final fixture = _worksheet().single;
+      final client = DeepSeekClient(
+        createClient: () => MockClient((request) async {
+          expect(request.body, contains(fixture.attachments.single.fileId));
+          calls++;
+          return calls == 1
+              ? _reply('{"questions":[{"label":"六、1"},{"label":"六、2"}]}')
+              : _reply(
+                  '{"answers":[{"label":"六、2","markdown":"越界"},{"label":"六、1","markdown":"作答"}]}',
+                );
+        }),
+      );
+      final reply = await client.answer(
+        apiKey: 'fixture',
+        messages: [
+          fixture,
+          const ChatMessage(ChatRole.assistant, '初次解答'),
+          for (var index = 0; index < 5; index++) ...[
+            const ChatMessage(ChatRole.user, '解释术语。'),
+            const ChatMessage(ChatRole.assistant, '术语解释。'),
+          ],
+          const ChatMessage(ChatRole.user, '请完成原图的第一题。'),
+        ],
+      );
+      expect(calls, 2);
+      expect(reply.answers.single.text, '作答');
+    },
+  );
+
+  test(
+    'Model-invented materials cannot replace the confirmed list during repair',
+    () async {
+      const label = '六、2';
+      const start = 'CC(=O)OCC';
+      const target = 'CCOC(=O)CC(=O)C';
+      var calls = 0;
+      final client = DeepSeekClient(
+        identifyMolecules: (inputs) async => inputs,
+        createClient: () => MockClient((_) async {
+          calls++;
+          return _reply(
+            jsonEncode({
+              'answers': [
+                {
+                  ..._routeAnswer(label, start, target),
+                  'material_clause': '乙酸乙酯与丙酮',
+                  'source_starting_materials': [
+                    {'name': '乙酸乙酯', 'smiles': start},
+                    {'name': '丙酮', 'smiles': 'CC(C)=O'},
+                  ],
+                },
+              ],
+            }),
+          );
+        }),
+      );
+      const correction = WorksheetCorrection(
+        label,
+        start: start,
+        target: target,
+      );
+      final result = await client.repairWorksheet(
+        apiKey: 'fixture',
+        original: _worksheet().single,
+        correction: correction,
+      );
+      expect(calls, 1);
+      expect(result.answers.single.route!.start.smiles, start);
+      expect(result.answers.single.reviewCandidates, isNull);
+      final incomplete = await client.repairWorksheet(
+        apiKey: 'fixture',
+        original: _worksheet().single,
+        correction: correction,
+        sourceCandidates: const WorksheetCandidates(
+          materials: [
+            MoleculeStructure('乙酸乙酯', start),
+            MoleculeStructure('苯', 'c1ccccc1'),
+          ],
+        ),
+      );
+      expect(calls, 1);
+      expect(incomplete.answers.single.routeNote, contains('原题记录'));
+    },
+  );
+
+  for (final (product, expectedMatch) in [('CO', false), ('OCC', true)]) {
+    test('Known route names use molecular identity ($product)', () async {
+      final fixture = _routeAnswer('第1题', 'C=C', product);
+      final route = fixture['route'] as Map;
+      final steps = route['steps'] as List;
+      (steps.single['product'] as Map)['name'] = '乙醇';
+      final client = DeepSeekClient(
+        checkRouteMolecules: (inputs) async => [for (final _ in inputs) null],
+        identifyMolecules: (inputs) async => [
+          for (final smiles in inputs) smiles == 'OCC' ? 'CCO' : smiles,
+        ],
+        createClient: () => MockClient(
+          (_) async => _reply(
+            jsonEncode({
+              'answers': [fixture],
+            }),
+          ),
+        ),
+      );
+      final reply = await client.answer(
+        apiKey: 'fixture',
+        messages: const [ChatMessage(ChatRole.user, '给出制备乙醇的路线')],
+      );
+      final result = reply.answers.single;
+      expect(result.hasDrawableRoute, expectedMatch);
+      if (!expectedMatch) expect(result.routeNote, contains('名称与结构不一致'));
+    });
+  }
 
   for (final interrupted in [false, true]) {
     test(
@@ -762,7 +1084,7 @@ void main() {
         messages: [
           ChatMessage(
             ChatRole.user,
-            '完成第一题。',
+            '完成第一个问题。',
             attachments: _worksheet().single.attachments,
           ),
         ],
@@ -773,6 +1095,104 @@ void main() {
       expect(result.answers.single.text, '指定题的答案');
     },
   );
+
+  for (final entryPoint in ['text', 'worksheet', 'recalculation']) {
+    test(
+      'Identifies an invalid intermediate component in $entryPoint',
+      () async {
+        const invalid = 'C1CCC2=C(C1)N3CCCC3';
+        const start = 'O=C1CCCC1';
+        const target = 'O=C1C(CCC(C)=O)CCC1';
+        const label = '六、3';
+        final item = _routeAnswer(label, start, target);
+        final responseRoute = item['route'] as Map;
+        responseRoute['steps'] = [
+          {
+            'reaction': '示意加成',
+            'product': {
+              'name': '粗产物',
+              'components': [
+                {'name': '组分 A', 'smiles': 'CCO'},
+                {'name': '组分 B', 'smiles': invalid},
+              ],
+            },
+          },
+          ...(responseRoute['steps'] as List),
+        ];
+        var calls = 0;
+        var validations = 0;
+        final client = DeepSeekClient(
+          identifyMolecules: (inputs) async => inputs,
+          checkRouteMolecules: (inputs) async {
+            validations++;
+            expect(inputs, [start, 'CCO', invalid, target]);
+            return [null, null, RouteMoleculeIssue.syntax, null];
+          },
+          createClient: () => MockClient((_) async {
+            calls++;
+            return entryPoint == 'worksheet' && calls == 1
+                ? _reply(
+                    jsonEncode({
+                      'questions': [
+                        _question(label, start, [target]),
+                      ],
+                    }),
+                  )
+                : _reply(
+                    jsonEncode({
+                      'answers': [item],
+                    }),
+                  );
+          }),
+        );
+        final reply = entryPoint == 'recalculation'
+            ? await client.repairWorksheet(
+                apiKey: 'fixture',
+                original: _worksheet().single,
+                correction: const WorksheetCorrection(
+                  label,
+                  start: start,
+                  target: target,
+                ),
+              )
+            : await client.answer(
+                apiKey: 'fixture',
+                messages: entryPoint == 'text'
+                    ? const [ChatMessage(ChatRole.user, '请写合成路线。')]
+                    : _worksheet(),
+              );
+        expect(validations, entryPoint == 'text' ? 1 : 2);
+        expect(reply.answers.single.route, isNull);
+        expect(reply.answers.single.routeNote, contains('第 1 步产物的第 2 个组分'));
+        expect(reply.answers.single.routeNote, contains('SMILES 格式有误'));
+      },
+    );
+  }
+
+  test('Restores the named enamine only with matching route evidence', () {
+    const reported = 'C1CCC2=C(C1)N3CCCC3';
+    SynthesisRoute route(String source) => SynthesisRoute.parse({
+      'start': {'name': '环戊酮', 'smiles': source},
+      'steps': [
+        {
+          'reaction': '成烯胺（活化环戊酮 α 位）',
+          'conditions': '吡咯烷，TsOH',
+          'product': {'name': '1-吡咯烷基环戊烯', 'smiles': reported},
+        },
+        {
+          'reaction': '加成并水解',
+          'product': {'name': '目标产物', 'smiles': 'O=C1C(CCC(C)=O)CCC1'},
+        },
+      ],
+    })!;
+    final restored = route('O=C1CCCC1');
+    expect(restored.steps.first.product.smiles, 'C1CCC=C1N2CCCC2');
+    expect(
+      SynthesisRoute.parse(restored.toJson())!.steps.first.product.smiles,
+      restored.steps.first.product.smiles,
+    );
+    expect(route('O=C1CCCCC1').steps.first.product.smiles, reported);
+  });
 
   test(
     'Ambiguous subquestion numbering cannot fall back to answering the page',
@@ -1105,6 +1525,172 @@ void main() {
     expect(result.answers.single.route, isNull);
     expect(result.answers.single.routeNote, contains('两次读图的起始物'));
   });
+
+  for (final (wrongEnd, sameGraph, kind, feedback) in [
+    ('CCCCC(C)CO', false, 'graph', '检查碳骨架、键级、官能团'),
+    ('CCC[C@H](C)[C@H](C)O', true, 'stereo', '未指定的位置不补写构型'),
+  ]) {
+    test(
+      'Confirmed endpoint gives specific retry feedback for $kind',
+      () async {
+        const start = 'CC(=O)OCC';
+        const target = 'CCCC(C)C(C)O';
+        const equivalent = 'CC(O)C(C)CCC';
+        const label = '六、2（目标 2）';
+        final diagnostics = <String>[];
+        var calls = 0;
+        final client = DeepSeekClient(
+          createClient: () => MockClient((request) async {
+            calls++;
+            final payload = jsonDecode(request.body) as Map;
+            final prompt =
+                (payload['messages'] as List).first['content'] as String;
+            expect(prompt, isNot(contains('示例')));
+            expect(prompt, contains('路线的固定 JSON 格式'));
+            if (calls == 2) {
+              expect(prompt, contains(feedback));
+              expect(prompt, contains(wrongEnd));
+            }
+            return _reply(
+              jsonEncode({
+                'answers': [
+                  _routeAnswer(
+                    label,
+                    start,
+                    calls == 1 ? wrongEnd : equivalent,
+                    sourceTarget: calls == 1 ? target : wrongEnd,
+                  ),
+                ],
+              }),
+            );
+          }),
+          identifyMolecules: (inputs) async => [
+            for (final smiles in inputs) smiles == equivalent ? target : smiles,
+          ],
+          checkRouteStructures: (checks) async {
+            expect(checks, [('same_graph_without_stereo', target, wrongEnd)]);
+            return [sameGraph];
+          },
+          onDiagnostic: diagnostics.add,
+        );
+        final reply = await client.repairWorksheet(
+          apiKey: 'fixture',
+          original: _worksheet().single,
+          correction: const WorksheetCorrection(
+            label,
+            start: start,
+            target: target,
+          ),
+        );
+        expect(calls, 2);
+        expect(
+          diagnostics,
+          contains('repair_result target_mismatch kind=$kind'),
+        );
+        expect(diagnostics.join(' '), isNot(contains(wrongEnd)));
+        expect(reply.answers.single.route?.steps.single.product.smiles, target);
+      },
+    );
+  }
+
+  test(
+    'Repair diagnoses an invalid product field and repeats the route schema',
+    () async {
+      final events = <String>[];
+      var calls = 0;
+      final client = DeepSeekClient(
+        createClient: () => MockClient((request) async {
+          calls++;
+          if (calls == 2) {
+            expect(request.body, contains('未给出可解析的结构化路线'));
+          }
+          final answer = _routeAnswer('2', 'C=C', 'CCO')..['markdown'] = '解题说明';
+          if (calls == 1) {
+            final route = answer['route'] as Map;
+            (route['steps'] as List).single['product'] = 'CCO';
+          }
+          return _reply(
+            jsonEncode({
+              'answers': [answer],
+            }),
+          );
+        }),
+        identifyMolecules: (inputs) async => inputs,
+        onDiagnostic: events.add,
+      );
+      final reply = await client.repairWorksheet(
+        apiKey: 'fixture',
+        original: _worksheet().single,
+        correction: const WorksheetCorrection('2', start: 'C=C', target: 'CCO'),
+      );
+      expect(calls, 2);
+      expect(
+        events,
+        contains('repair_answer route_schema reason=invalid_product index=1'),
+      );
+      expect(reply.answers.single.hasDrawableRoute, isTrue);
+    },
+  );
+
+  test(
+    'A correct final SMILES cannot bypass a failed ketonic-hydrolysis check',
+    () async {
+      const source = 'CCOC(=O)C(CCC)C(C)=O';
+      const aldehyde = 'CCCC(C)C=O';
+      const target = 'CCCC(C)C(C)O';
+      var calls = 0;
+      final client = DeepSeekClient(
+        createClient: () => MockClient((request) async {
+          calls++;
+          if (calls == 2) expect(request.body, contains('第 1 步水解并脱羧'));
+          return _reply(
+            jsonEncode({
+              'answers': [
+                {
+                  'label': '2',
+                  'synthesis': true,
+                  'route': {
+                    'start': {'name': '起始物', 'smiles': source},
+                    'steps': [
+                      {
+                        'reaction': '酮式水解',
+                        'product': {'name': '中间体', 'smiles': aldehyde},
+                      },
+                      {
+                        'reaction': '格氏加成',
+                        'reagents': 'CH3MgBr',
+                        'product': {'name': '产物', 'smiles': target},
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          );
+        }),
+        identifyMolecules: (inputs) async => inputs,
+        checkRouteStructures: (checks) async {
+          expect(checks, [
+            ('ester_decarboxylation', source, aldehyde),
+            ('simple_methyl_grignard', aldehyde, target),
+          ]);
+          return [false, true];
+        },
+      );
+      final reply = await client.repairWorksheet(
+        apiKey: 'fixture',
+        original: _worksheet().single,
+        correction: const WorksheetCorrection(
+          '2',
+          start: source,
+          target: target,
+        ),
+      );
+      expect(calls, 2);
+      expect(reply.answers.single.route, isNull);
+      expect(reply.answers.single.routeNote, contains('第 1 步水解并脱羧'));
+    },
+  );
 
   test(
     'Matching worksheet guesses cannot pass conflicting repeated stereo labels',

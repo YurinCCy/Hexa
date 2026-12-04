@@ -19,6 +19,7 @@ import 'package:hexa/main.dart';
 import 'package:hexa/molecule_renderer.dart';
 import 'package:hexa/motion_disclosure.dart';
 import 'package:hexa/synthesis_route.dart';
+import 'package:hexa/synthesis_route_view.dart';
 import 'package:hexa/worksheet_correction.dart';
 import 'package:hexa/worksheet_attachment_page.dart';
 import 'package:hexa/worksheet_scroll.dart';
@@ -27,6 +28,79 @@ import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets('输入文字题时只提供常规发送', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({'deepseek_api_key': 'test-key'});
+    final models = <String>[];
+    final deepSeek = DeepSeekClient(
+      createClient: () => MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        models.add(body['model'] as String);
+        expect(body['thinking'], {'type': 'disabled'});
+        return http.Response(
+          jsonEncode({
+            'choices': [
+              {
+                'message': {
+                  'content': jsonEncode({'markdown': 'Organic chemistry.'}),
+                },
+                'finish_reason': 'stop',
+              },
+            ],
+          }),
+          200,
+        );
+      }),
+    );
+    await tester.pumpWidget(
+      HexaApp(history: _MemoryHistory(), deepSeek: deepSeek),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('深入解题'), findsNothing);
+    final composer = find.byType(TextField);
+    await tester.enterText(composer, '解释芳香性');
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('深入解题'), findsNothing);
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pumpAndSettle();
+    expect(models, ['deepseek-flash']);
+  });
+
+  testWidgets(
+    'Online chat shows the AI notice and reports incomplete text batches',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({
+        'deepseek_api_key': 'test-key',
+      });
+      final history = _MemoryHistory()
+        ..sessions = [
+          ChatSession('partial-text', false, DateTime(2026), const [
+            ChatMessage(ChatRole.user, '解释两个目标'),
+            ChatMessage(
+              ChatRole.assistant,
+              '',
+              batchIncomplete: true,
+              answers: [QuestionAnswer('目标 A', '仅有目标 A 的说明。')],
+            ),
+          ]),
+        ];
+      await tester.pumpWidget(HexaApp(history: history));
+      await tester.pumpAndSettle();
+      expect(find.text('回答由 AI 生成，可能有错误。'), findsOneWidget);
+      await tester.tap(find.byTooltip('历史对话'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('解释两个目标'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is MarkdownBody &&
+              widget.data.contains(worksheetIncompleteNotice),
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
   for (final (reducedMotion, changeWhileScrolling) in [
     (false, false),
     (true, false),
@@ -278,6 +352,13 @@ void main() {
                       synthesis: true,
                       routeNote: '仍需确认第三题的结构。',
                     ),
+                  if (hasPending)
+                    const QuestionAnswer(
+                      '六、4',
+                      '',
+                      synthesis: true,
+                      routeNote: '第四题待核对。',
+                    ),
                 ],
               ),
               const ChatMessage(
@@ -359,9 +440,14 @@ void main() {
         const PageStorageKey<Object>(('sheet-summary', sourceIndex + 1)),
       );
       expect(
-        find.descendant(of: originalSummary, matching: find.text('1 个待处理')),
+        find.descendant(of: originalSummary, matching: find.text('2 个待处理')),
         hasPending ? findsOneWidget : findsNothing,
       );
+      expect(
+        find.descendant(of: originalSummary, matching: find.byTooltip('题目导航')),
+        hasPending ? findsOneWidget : findsNothing,
+      );
+      expect(find.text('题目导航'), findsNothing);
       final latest = find.descendant(
         of: originalSummary,
         matching: find.widgetWithText(FilledButton, '查看最新答案'),
@@ -891,7 +977,8 @@ void main() {
         'deepseek_api_key': 'test-key',
       });
       const title = '按图制备产物';
-      const label = '第 2 题（目标 2）';
+      const label = '六、2（目标 2）';
+      const typedRetry = '我确认的目标结构完全正确。请重算六、2（目标2）';
       final session = ChatSession(
         'worksheet-correction',
         false,
@@ -913,7 +1000,7 @@ void main() {
             ChatRole.assistant,
             '',
             answers: [
-              QuestionAnswer('第 2 题（目标 1）', '原来的说明保留。'),
+              QuestionAnswer('六、2（目标 1）', '原来的说明保留。'),
               QuestionAnswer(label, '', synthesis: true, routeNote: '构型待核对。'),
             ],
           ),
@@ -932,6 +1019,9 @@ void main() {
               expect(jsonEncode(data), contains(label));
               expect(jsonEncode(data), isNot(contains('原来的说明保留')));
               if (calls == 1) return http.Response('', 500);
+              if (calls == 3) {
+                expect(jsonEncode(data), contains('上次路线实际给出的末端结构是 CC=O'));
+              }
               return http.Response(
                 jsonEncode({
                   'choices': [
@@ -943,9 +1033,11 @@ void main() {
                             {
                               'label': label,
                               'synthesis': true,
-                              if (calls <= 3)
-                                'route_note': '重算后仍缺少可用的合成路线。'
-                              else ...{
+                              if (calls == 4 || calls == 5) ...{
+                                'route_note': '还需要你再把产物的结构发一遍。',
+                                'source_start': 'C=C',
+                                'source_target': 'CCO',
+                              } else ...{
                                 'markdown': '对照确认结构作答。',
                                 'route': {
                                   'start': {'name': '乙烯', 'smiles': 'C=C'},
@@ -955,7 +1047,7 @@ void main() {
                                       'conditions': '水，酸催化',
                                       'product': {
                                         'name': '乙醇',
-                                        'smiles': 'CCO',
+                                        'smiles': calls <= 3 ? 'CC=O' : 'CCO',
                                       },
                                     },
                                   ],
@@ -1049,18 +1141,39 @@ void main() {
       await tester.tap(sendCorrection);
       await tester.pumpAndSettle();
       expect(calls, 3);
-      expect(find.text('重算结果待核对').hitTestable(), findsWidgets);
-      expect(find.text('重算后仍缺少可用的合成路线。').hitTestable(), findsWidgets);
-      await tester.ensureVisible(sendCorrection);
+      final failed = find.text('本次未生成通过核验的路线');
+      expect(failed.hitTestable(), findsOneWidget);
+      expect(find.text('生成路线的最后一步产物与已确认目标不一致。'), findsOneWidget);
+      expect(find.text('题设原料和目标产物已确认。'), findsWidgets);
+      expect(find.text('当前识别候选 · 待人工确认'), findsNothing);
+      expect(find.text('补传近照'), findsNothing);
+      final failedCard = tester
+          .element(failed)
+          .findAncestorWidgetOfExactType<DecoratedBox>()!;
+      final retryRoute = find.descendant(
+        of: find.byWidget(failedCard),
+        matching: find.text('使用已确认结构重试'),
+      );
+      expect(retryRoute, findsOneWidget);
+      await tester.ensureVisible(retryRoute);
       await tester.pumpAndSettle();
-      await tester.tap(sendCorrection);
+      await tester.tap(retryRoute);
       await tester.pumpAndSettle();
-      expect(calls, 4);
-      expect(sendCorrection, findsNothing);
+      expect(calls, 5);
+      expect(find.text('本次未生成通过核验的路线'), findsOneWidget);
+      expect(find.textContaining('再把产物的结构发一遍'), findsNothing);
       expect(
         tester.widget<TextField>(find.byType(TextField)).controller!.text,
         '保留这条草稿',
       );
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), typedRetry);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pumpAndSettle();
+      expect(calls, 6);
+      expect(find.text('使用已确认结构重试'), findsNothing);
       final saved = ChatSession.parse(history.sessions.single.toJson())!;
       expect(saved.messages[1].answers, hasLength(2));
       expect(saved.messages[2].worksheetSourceIndex, 0);
@@ -1070,12 +1183,160 @@ void main() {
       expect(correction?.start, 'C=C');
       expect(correction?.target, 'CCO');
       expect(saved.worksheetDrafts, isEmpty);
+      expect(saved.messages[1].answers.first.text, '原来的说明保留。');
+      expect(saved.messages[saved.messages.length - 2].text, typedRetry);
+      expect(saved.messages[saved.messages.length - 2].worksheetSourceIndex, 0);
+      expect(
+        saved.messages[saved.messages.length - 2].worksheetCorrection?.target,
+        'CCO',
+      );
       expect(
         saved.messages.last.answers.single.route?.steps.single.product.smiles,
         'CCO',
       );
     },
   );
+
+  testWidgets('Asks which worksheet to retry when two saved targets match', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({'deepseek_api_key': 'test-key'});
+    const label = '六、2（目标 2）';
+    const correction = WorksheetCorrection(label, start: 'C=C', target: 'CCO');
+    final session = ChatSession('ambiguous-retry', false, DateTime.now(), [
+      for (final (name, id) in [
+        ('甲卷.png', 'file-a'),
+        ('乙卷.png', 'file-b'),
+      ]) ...[
+        ChatMessage(
+          ChatRole.user,
+          name,
+          attachments: [
+            ChatAttachment(
+              name: name,
+              fileId: id,
+              isImage: true,
+              expiresAt: DateTime.utc(2099),
+            ),
+          ],
+        ),
+        const ChatMessage(
+          ChatRole.assistant,
+          '',
+          answers: [
+            QuestionAnswer(label, '', synthesis: true, routeNote: '路线待核对。'),
+          ],
+        ),
+      ],
+    ]);
+    session.worksheetDrafts[(0, label)] = correction;
+    session.worksheetDrafts[(2, label)] = correction;
+    final history = _MemoryHistory()..sessions = [session];
+    final requests = <String>[];
+    await tester.pumpWidget(
+      HexaApp(
+        history: history,
+        deepSeek: DeepSeekClient(
+          createClient: () => MockClient((request) async {
+            requests.add(request.body);
+            return http.Response('', 500);
+          }),
+          identifyMolecules: (smiles) async => smiles,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('历史对话'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('甲卷.png').first);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '重算六、2（目标2）');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pumpAndSettle();
+    final choice = find.text('第 2 条提问 · 乙卷.png');
+    expect(find.text('要重算哪个目标？'), findsOneWidget);
+    expect(requests, isEmpty);
+    await tester.tap(choice);
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(1));
+    expect(requests.single, contains('file-b'));
+    expect(requests.single, isNot(contains('file-a')));
+    expect(session.worksheetDrafts, hasLength(2));
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      '重算六、2（目标2）',
+    );
+  });
+
+  testWidgets('同名题图先选择，回答保存所选原题来源', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({'deepseek_api_key': 'test-key'});
+    final session = ChatSession('named-file', false, DateTime.now(), [
+      for (final (question, file) in [
+        ('最初题图', 'older'),
+        ('另一份题图', 'newer'),
+      ]) ...[
+        ChatMessage(
+          ChatRole.user,
+          question,
+          attachments: [
+            ChatAttachment(
+              name: '试卷.png',
+              fileId: 'file-api-$file',
+              isImage: true,
+              expiresAt: DateTime.utc(2099),
+            ),
+          ],
+        ),
+        const ChatMessage(ChatRole.assistant, '旧回答'),
+      ],
+    ]);
+    final history = _MemoryHistory()..sessions = [session];
+    final requests = <String>[];
+    await tester.pumpWidget(
+      HexaApp(
+        history: history,
+        deepSeek: DeepSeekClient(
+          createClient: () => MockClient((request) async {
+            requests.add(request.body);
+            return requests.length == 1
+                ? _reply(
+                    '',
+                    questions: [
+                      {'label': '1', 'synthesis': false},
+                    ],
+                  )
+                : _reply(
+                    '',
+                    answers: [
+                      {'label': '1', 'markdown': '所选试卷答案'},
+                    ],
+                  );
+          }),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('历史对话'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('最初题图'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '请讲解试卷.png 里的第1题。');
+    await tester.pump();
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('选择本次要使用的原题附件'), findsOneWidget);
+    expect(requests, isEmpty);
+    await tester.tap(find.text('第 1 次提问 · 附件 1'));
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(2));
+    expect(requests.every((body) => body.contains('file-api-older')), isTrue);
+    expect(requests.any((body) => body.contains('file-api-newer')), isFalse);
+    final restored = ChatSession.parse(session.toJson())!;
+    expect(restored.messages[4].worksheetSourceIndex, 0);
+    expect(restored.messages[5].answers.single.text, '所选试卷答案');
+  });
 
   testWidgets(
     'Shows worksheet candidates and confirms each named material separately',
@@ -2069,6 +2330,7 @@ void main() {
             '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">'
             '<path d="M0 0L10 10" stroke="black"/></svg>';
         final deepSeek = DeepSeekClient(
+          identifyMolecules: (values) async => values,
           createClient: () => MockClient(
             (_) async => _reply(
               '**结论**：可以通过水合制备。',
@@ -2290,6 +2552,39 @@ void main() {
     expect(find.text('邻/对硝基甲苯混合物'), findsOneWidget);
     expect(find.byType(SvgPicture), findsNWidgets(3));
   });
+
+  testWidgets(
+    'Saved route details locate one failed structure and retain adjacent drawings',
+    (tester) async {
+      const invalid = 'C1CCC2=C(C1)N3CCCC3';
+      const svg = '<svg viewBox="0 0 40 40"></svg>';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SynthesisRouteView(
+              route: const SynthesisRoute(MoleculeStructure('起点', 'CCO'), [
+                SynthesisStep('步骤一', '', MoleculeStructure('中间体', invalid)),
+                SynthesisStep('步骤二', '', MoleculeStructure('终点', 'CC=O')),
+              ]),
+              drawMolecules: (values, {required annotate}) async => [
+                for (final value in values)
+                  if (value == invalid)
+                    MoleculeDrawing.parse({'issue': 'syntax'})
+                  else
+                    const MoleculeDrawing(svg),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('展开'));
+      await tester.pumpAndSettle();
+      expect(find.text('SMILES 格式有误'), findsOneWidget);
+      expect(find.text(invalid), findsOneWidget);
+      expect(find.byType(SvgPicture), findsNWidgets(2));
+    },
+  );
 
   testWidgets('New chat archives the previous session and history reopens it', (
     tester,
@@ -2806,6 +3101,7 @@ void main() {
       final history = _MemoryHistory();
       const explanation = '先观察反应物，再核对产物的结构与官能团变化。';
       final deepSeek = DeepSeekClient(
+        identifyMolecules: (values) async => values,
         createClient: () => MockClient.streaming((_, body) async {
           final request =
               jsonDecode(await utf8.decoder.bind(body).join()) as Map;
@@ -2846,8 +3142,8 @@ void main() {
 
       wire.add(
         _streamChunk(
-          '"route":{"start":{"name":"乙烯","smiles":"C=C"},"steps":'
-          '[{"reaction":"水合","product":{"name":"乙醇","smiles":"CCO"}}]}}',
+          '"route":{"start":{"name":"苯","smiles":"c1ccccc1"},"steps":'
+          '[{"reaction":"羟基化","product":{"name":"苯酚","smiles":"Oc1ccccc1"}}]}}',
           reason: 'stop',
         ),
       );
@@ -3425,7 +3721,16 @@ void main() {
         tester.getTopLeft(examples.first) - tester.getTopLeft(welcome),
         setupOffset,
       );
-      expect(find.text('DeepSeek · deepseek-flash'), findsOneWidget);
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              (widget is Text && widget.data == 'DeepSeek · deepseek-flash') ||
+              (widget is Tooltip &&
+                  widget.message == 'DeepSeek · deepseek-flash'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('回答由 AI 生成，可能有错误。'), findsOneWidget);
       expect(find.text('试用例题'), findsNothing);
       expect(find.text('上传题目'), findsNothing);
       expect(find.text('识别分子'), findsNothing);

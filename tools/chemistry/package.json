@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild depict.js --bundle --minify --format=iife --legal-comments=eof --outfile=../../assets/chemistry/depict.js",
+    "build": "esbuild depict.js sketch.js --bundle --minify --format=iife --legal-comments=eof --outdir=../../assets/chemistry",
     "test": "node --test depict.test.js"
   },
   "dependencies": {

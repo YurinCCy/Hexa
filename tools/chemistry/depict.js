@@ -1,5 +1,6 @@
 import { Molecule, SSSearcher } from 'openchemlib';
 import { chooseLayout } from './layout.js';
+import { validateForDepiction } from './validate_molecule.js';
 
 const groups = [
   ['羧基', '#8b359e', [['[CX3](=[OX1])[OX2H1]', [0, 1, 2]]]],
@@ -73,21 +74,6 @@ function normalizeSmiles(value) {
     .trim();
 }
 
-function validateForDepiction(molecule) {
-  try {
-    molecule.validate();
-  } catch (error) {
-    // This is the last validation check, after geometry and valence checks.
-    // A drawable ion does not require a counterion.
-    if (!/^(?:.*: )?unbalanced atom charge$/.test(String(error))) throw error;
-    for (let atom = 0; atom < molecule.getAllAtoms(); atom++) {
-      // The parser can assign a custom valence to overbonded atoms.
-      // Only waive the charge check when it did not make that adjustment.
-      if (molecule.getAtomAbnormalValence(atom) !== -1) throw error;
-    }
-  }
-}
-
 function parseMolecule(value, { routeSchematic = null } = {}) {
   const smiles = normalizeSmiles(value);
   if (!/^[!-~]{1,400}$/.test(smiles)) return null;
@@ -121,6 +107,22 @@ function parseMolecule(value, { routeSchematic = null } = {}) {
   }
   return molecule;
 }
+
+function readRouteMolecule(value, routeSchematic) {
+  try {
+    const molecule = parseMolecule(value, { routeSchematic });
+    if (molecule) return { molecule };
+    return { issue: normalizeSmiles(value) ? 'unsupported' : 'missing' };
+  } catch (error) {
+    const message = String(error);
+    if (/valence|unbalanced atom charge/i.test(message)) return { issue: 'valence' };
+    return { issue: /SmilesParser/i.test(message) ? 'syntax' : 'unsupported' };
+  }
+}
+
+globalThis.hexaRouteMoleculeIssues = (smilesList) => JSON.stringify(smilesList.map(
+  (value) => readRouteMolecule(value, { applied: false }).issue ?? null,
+));
 
 globalThis.hexaMoleculeIds = (smilesList) => JSON.stringify(smilesList.map((value) => {
   try {
@@ -185,6 +187,54 @@ function fragmentMatches(molecule, smiles) {
     : [];
 }
 
+function sameGraphWithoutStereo(left, right) {
+  const first = left.getCompactCopy();
+  const second = right.getCompactCopy();
+  first.stripStereoInformation();
+  second.stripStereoInformation();
+  return first.getIDCode() === second.getIDCode();
+}
+
+function betaKetoAcidDecarboxylationMatches(substrate, product) {
+  const acids = new Map();
+  for (const [ketone, , , acid, oxygen, hydroxyl] of fragmentMatches(
+    substrate, '[CX3](=[OX1])[CX4][CX3](=[OX1])[OX2H1]',
+  )) {
+    const neighbors = Array.from({ length: substrate.getConnAtoms(ketone) },
+      (_, bond) => substrate.getConnAtom(ketone, bond));
+    if (neighbors.filter((atom) => substrate.getAtomicNo(atom) === 6).length === 2) {
+      acids.set(acid, [acid, oxygen, hydroxyl]);
+    }
+  }
+  if (acids.size !== 1) return null;
+  const expected = substrate.getCompactCopy();
+  expected.deleteAtoms(acids.values().next().value);
+  return sameGraphWithoutStereo(expected, product);
+}
+
+// For a neutral C/O substrate with one aldehyde or ketone and no other
+// unsaturation, these two reactions have an unambiguous constitutional product.
+function simpleCarbonylAdditionMatches(substrate, product, addsMethyl) {
+  const oxygens = [];
+  for (let atom = 0; atom < substrate.getAllAtoms(); atom++) {
+    const element = substrate.getAtomicNo(atom);
+    if (substrate.getAtomCharge(atom) !== 0 || ![6, 8].includes(element)) return null;
+    if (element === 8) oxygens.push(atom);
+  }
+  if (oxygens.length !== 1) return null;
+  const [oxygen] = oxygens;
+  if (substrate.getConnAtoms(oxygen) !== 1 || substrate.getConnBondOrder(oxygen, 0) !== 2) return null;
+  const carbon = substrate.getConnAtom(oxygen, 0);
+  const carbonyl = substrate.getBond(carbon, oxygen);
+  for (let bond = 0; bond < substrate.getAllBonds(); bond++) {
+    if (bond !== carbonyl && substrate.getBondOrder(bond) !== 1) return null;
+  }
+  const expected = substrate.getCompactCopy();
+  expected.setBondType(carbonyl, Molecule.cBondTypeSingle);
+  if (addsMethyl) expected.addBond(carbon, expected.addAtom(6));
+  return sameGraphWithoutStereo(expected, product);
+}
+
 function spiroKetalHydrolysisMatches(substrate, product) {
   const rings = substrate.getRingSet();
   for (const [center, firstOxygen, firstCarbon, secondCarbon, secondOxygen]
@@ -214,16 +264,56 @@ function diethylEsterHydrolysisMatches(substrate, product) {
   return expected.getIDCode() === product.getIDCode();
 }
 
+function monoalkyneReductionMatches(substrate, product, expectedParity) {
+  if (substrate.getAllAtoms() < 2 ||
+      Array.from({ length: substrate.getAllAtoms() }, (_, index) => index).some((atom) =>
+        substrate.getAtomicNo(atom) !== 6 || substrate.getAtomCharge(atom) !== 0 ||
+        substrate.getAtomRingSize(atom) !== 0)) return null;
+  const multipleBonds = Array.from({ length: substrate.getAllBonds() }, (_, index) => index)
+    .filter((bond) => substrate.getBondOrder(bond) > 1);
+  const [triple] = multipleBonds;
+  if (multipleBonds.length !== 1 || substrate.getBondOrder(triple) !== 3) return null;
+  const terminal = [0, 1].some((end) =>
+    substrate.getConnAtoms(substrate.getBondAtom(end, triple)) === 1);
+  product.ensureHelperArrays(Molecule.cHelperCIP);
+  const doubles = Array.from({ length: product.getAllBonds() }, (_, index) => index)
+    .filter((bond) => product.getBondOrder(bond) === 2);
+  if (doubles.length !== 1) return false;
+  const parity = product.getBondCIPParity(doubles[0]);
+  const expected = substrate.getCompactCopy();
+  expected.setBondType(triple, Molecule.cBondTypeDouble);
+  expected.stripStereoInformation();
+  const productGraph = product.getCompactCopy();
+  productGraph.stripStereoInformation();
+  return expected.getIDCode() === productGraph.getIDCode() &&
+    (terminal || parity === expectedParity);
+}
+
 globalThis.hexaRouteStepChecks = (steps) => JSON.stringify(steps.map(([kind, source, target]) => {
   try {
     const substrate = parseMolecule(source);
     const product = parseMolecule(target);
-    if (!substrate || !product || substrate.getFragments().length !== 1) return null;
+    if (!substrate || !product) return null;
+    if (kind === 'same_graph_without_stereo') return sameGraphWithoutStereo(substrate, product);
+    if (substrate.getFragments().length !== 1) return null;
     substrate.ensureHelperArrays(Molecule.cHelperRings);
     if (kind === 'alkylation') return alkylationPreservesScaffold(substrate, product);
     if (kind === 'ester_decarboxylation') return ethylEsterDecarboxylationMatches(substrate, product);
+    if (kind === 'beta_keto_acid_decarboxylation') return betaKetoAcidDecarboxylationMatches(substrate, product);
+    if (kind === 'simple_carbonyl_reduction') return simpleCarbonylAdditionMatches(substrate, product, false);
+    if (kind === 'simple_methyl_grignard') return simpleCarbonylAdditionMatches(substrate, product, true);
     if (kind === 'spiro_ketal_hydrolysis') return spiroKetalHydrolysisMatches(substrate, product);
     if (kind === 'diethyl_ester_hydrolysis') return diethylEsterHydrolysisMatches(substrate, product);
+    if (kind === 'monoalkyne_cis_reduction') {
+      return monoalkyneReductionMatches(substrate, product, Molecule.cBondCIPParityZorM);
+    }
+    if (kind === 'monoalkyne_trans_reduction') {
+      return monoalkyneReductionMatches(substrate, product, Molecule.cBondCIPParityEorP);
+    }
+    if (kind === 'cyclopentanone_enamine') {
+      if (substrate.getIDCode() !== Molecule.fromSmiles('O=C1CCCC1').getIDCode()) return null;
+      return product.getIDCode() === Molecule.fromSmiles('C1CCC=C1N2CCCC2').getIDCode();
+    }
     return null;
   } catch {
     return null;
@@ -346,12 +436,12 @@ globalThis.hexaAlignAbsoluteStereo = (value, expected) => {
   }
 };
 
-globalThis.hexaDrawMolecules = (smilesList, annotate, allowRouteSchematic = false) => JSON.stringify(
+globalThis.hexaDrawMolecules = (smilesList, annotate, allowRouteSchematic = false, reportFailures = false) => JSON.stringify(
   smilesList.map((value) => {
     try {
       const routeSchematic = allowRouteSchematic ? { applied: false } : null;
-      const parsed = parseMolecule(value, { routeSchematic });
-      if (!parsed) return null;
+      const { molecule: parsed, issue } = readRouteMolecule(value, routeSchematic);
+      if (!parsed) return reportFailures ? { issue } : null;
       const molecule = chooseLayout(parsed);
       const svg = molecule.toSVG(180, 115, 'molecule', {
         autoCrop: true,
@@ -374,7 +464,7 @@ globalThis.hexaDrawMolecules = (smilesList, annotate, allowRouteSchematic = fals
         .replace(/^\s*<[^<>\n]*class="event"[^<>\n]*\/\s*>\s*$/gm, '');
       return drawing;
     } catch {
-      return null;
+      return reportFailures ? { issue: 'rendering' } : null;
     }
   }),
 );

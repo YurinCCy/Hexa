@@ -66,11 +66,45 @@ class MoleculeStructure {
 }
 
 class SynthesisStep {
-  const SynthesisStep(this.reaction, this.conditions, this.product);
+  const SynthesisStep(
+    this.reaction,
+    this.conditions,
+    this.product, {
+    this.reagents = '',
+    this.workup = '',
+    this.selectivity = '',
+    this.byproducts = '',
+  });
 
   final String reaction;
   final String conditions;
   final MoleculeStructure product;
+  final String reagents;
+  final String workup;
+  final String selectivity;
+  final String byproducts;
+
+  String get displayConditions => [
+    if (reagents.isNotEmpty) '试剂 $reagents',
+    if (conditions.isNotEmpty) conditions,
+    if (workup.isNotEmpty) '后处理 $workup',
+    if (selectivity.isNotEmpty) '选择性 $selectivity',
+    if (byproducts.isNotEmpty) '副产物 $byproducts',
+  ].join('\n');
+
+  SynthesisStep copyWith({
+    String? conditions,
+    MoleculeStructure? product,
+    String? workup,
+  }) => SynthesisStep(
+    reaction,
+    conditions ?? this.conditions,
+    product ?? this.product,
+    reagents: reagents,
+    workup: workup ?? this.workup,
+    selectivity: selectivity,
+    byproducts: byproducts,
+  );
 
   static final _silverOxidation = RegExp(
     r'\bTollens\b|托伦(?:斯|氏)?|银氨|银镜',
@@ -127,13 +161,15 @@ class SynthesisStep {
   static String _completeConditions(
     String reaction,
     String conditions,
-    MoleculeStructure product,
-  ) {
+    MoleculeStructure product, {
+    String workup = '',
+  }) {
     final smiles = product.smiles;
     if (smiles == null ||
         product.components.isNotEmpty ||
         !_freeAcid.hasMatch(smiles) ||
-        !_silverOxidation.hasMatch('$reaction $conditions')) {
+        !_silverOxidation.hasMatch('$reaction $conditions') ||
+        _acidWorkup.hasMatch(workup)) {
       return conditions;
     }
     // An acidic alternative is not a workup for the silver oxidation branch.
@@ -146,21 +182,35 @@ class SynthesisStep {
         RegExp(r'(?:统一|均|共同|无论选用)[^。；;]{0,18}酸化').hasMatch(conditions)) {
       return conditions;
     }
-    const workup = '若用 Tollens（银氨）氧化，羧酸盐需经酸化得到图示游离酸';
-    if (conditions.isEmpty) return workup;
+    const acidification = '若用 Tollens（银氨）氧化，羧酸盐需经酸化得到图示游离酸';
+    if (conditions.isEmpty) return acidification;
     final separator = RegExp(r'[；;。]$').hasMatch(conditions) ? '' : '；';
-    return '$conditions$separator$workup';
+    return '$conditions$separator$acidification';
   }
 
   Map<String, Object?> toJson() => {
     'reaction': reaction,
     'conditions': conditions,
     'product': product.toJson(),
+    if (reagents.isNotEmpty) 'reagents': reagents,
+    if (workup.isNotEmpty) 'workup': workup,
+    if (selectivity.isNotEmpty) 'selectivity': selectivity,
+    if (byproducts.isNotEmpty) 'byproducts': byproducts,
   };
 }
 
 class SynthesisRoute {
   const SynthesisRoute(this.start, this.steps);
+
+  static const _cyclopentanone = {
+    'O=C1CCCC1',
+    'C1CCCC1=O',
+    'C1CCC(=O)C1',
+    'C1CC(=O)CC1',
+    'C1C(=O)CCC1',
+    'C1(=O)CCCC1',
+    'C1CCC(C1)=O',
+  };
 
   final MoleculeStructure start;
   final List<SynthesisStep> steps;
@@ -170,27 +220,49 @@ class SynthesisRoute {
     ...steps.map((step) => step.product),
   ];
 
-  static SynthesisRoute? parse(Object? value) {
-    if (value is! Map) return null;
+  static SynthesisRoute? parse(
+    Object? value, {
+    void Function(String reason)? onInvalid,
+  }) {
+    if (value is! Map) {
+      onInvalid?.call(value == null ? 'absent' : 'not_object');
+      return null;
+    }
     final start = MoleculeStructure.parse(value['start']);
     final rawSteps = value['steps'];
-    if (start == null ||
-        rawSteps is! List ||
-        rawSteps.isEmpty ||
-        rawSteps.length > 10) {
+    if (start == null) {
+      onInvalid?.call('invalid_start');
+      return null;
+    }
+    if (rawSteps is! List || rawSteps.isEmpty || rawSteps.length > 10) {
+      onInvalid?.call('invalid_steps');
       return null;
     }
     final steps = <SynthesisStep>[];
     for (final (index, rawStep) in rawSteps.indexed) {
-      if (rawStep is! Map) return null;
+      if (rawStep is! Map) {
+        onInvalid?.call('invalid_step index=${index + 1}');
+        return null;
+      }
       var product = MoleculeStructure.parse(rawStep['product']);
       final reaction = rawStep['reaction'];
-      final conditions = rawStep['conditions'];
-      if (product == null || reaction is! String || reaction.trim().isEmpty) {
+      if (product == null) {
+        onInvalid?.call('invalid_product index=${index + 1}');
+        return null;
+      }
+      if (reaction is! String || reaction.trim().isEmpty) {
+        onInvalid?.call('invalid_reaction index=${index + 1}');
         return null;
       }
       final arrowLabel = reaction.trim();
-      final reagents = conditions is String ? conditions.trim() : '';
+      String field(String key) {
+        final value = rawStep[key];
+        return value is String ? value.trim() : '';
+      }
+
+      final conditions = field('conditions');
+      final reagents = field('reagents');
+      final workup = field('workup');
       // This recorded intermediate has an extra methyl on the carbonyl carbon.
       // The named substituent already contains the methyl on the ketal carbon.
       if (index < rawSteps.length - 1 &&
@@ -200,16 +272,38 @@ class SynthesisRoute {
           product.smiles == 'CC1(CCC2CCCC2(C)=O)OCCO1') {
         product = MoleculeStructure(product.name, 'CC1(CCC2CCCC2=O)OCCO1');
       }
+      final previous = steps.lastOrNull?.product ?? start;
+      if (index < rawSteps.length - 1 &&
+          arrowLabel.contains('烯胺') &&
+          '$reagents $conditions'.contains('吡咯烷') &&
+          previous.components.isEmpty &&
+          previous.name == '环戊酮' &&
+          _cyclopentanone.contains(previous.smiles) &&
+          product.components.isEmpty &&
+          product.name == '1-吡咯烷基环戊烯' &&
+          product.smiles == 'C1CCC2=C(C1)N3CCCC3') {
+        // The preceding ketone and the named enamine both specify a five-membered carbon ring.
+        product = MoleculeStructure(product.name, 'C1CCC=C1N2CCCC2');
+      }
       final normalized = SynthesisStep._normalizeSilverSalt(
         arrowLabel,
-        reagents,
+        '$reagents $conditions',
         product,
       );
       steps.add(
         SynthesisStep(
           arrowLabel,
-          SynthesisStep._completeConditions(arrowLabel, reagents, normalized),
+          SynthesisStep._completeConditions(
+            '$arrowLabel $reagents',
+            conditions,
+            normalized,
+            workup: workup,
+          ),
           normalized,
+          reagents: reagents,
+          workup: workup,
+          selectivity: field('selectivity'),
+          byproducts: field('byproducts'),
         ),
       );
     }

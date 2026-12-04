@@ -63,6 +63,7 @@ android {
 
     if (includeOfflineModel) {
         sourceSets.getByName("main").assets.srcDir(offlineModelAssets)
+        androidResources.noCompress += "onnx"
     }
 }
 

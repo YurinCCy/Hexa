@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
+
+import 'package:crypto/crypto.dart';
 
 import 'chat_attachment.dart';
 
@@ -11,13 +14,19 @@ bool isWorksheetDetail(AttachmentView view) => view.label.endsWith('小题分栏
 /// Images can be downscaled separately by the vision service. Send overlapping
 /// details as supplementary views while retaining the original attachment.
 Future<List<AttachmentView>> prepareAttachmentViews(
-  List<DraftAttachment> files,
-) async {
+  List<DraftAttachment> files, {
+  List<ChatAttachment>? uploaded,
+  bool Function()? cancelled,
+}) async {
   final views = <AttachmentView>[];
   final details = <AttachmentView>[];
-  for (final file in files.where((file) => file.isImage)) {
-    await _addImageViews(file, views, details);
-    if (views.length >= 15) break;
+  for (final (index, file) in files.indexed) {
+    if (cancelled?.call() == true || views.length >= 15) break;
+    if (!file.isImage) continue;
+    if (uploaded != null && index >= uploaded.length) continue;
+    final digest = uploaded?[index].sha256Digest;
+    if (uploaded != null && digest == null) continue;
+    await _addImageViews(file, views, details, digest, cancelled);
   }
   return [...views, ...details];
 }
@@ -26,15 +35,25 @@ Future<void> _addImageViews(
   DraftAttachment file,
   List<AttachmentView> views,
   List<AttachmentView> details,
+  String? uploadedDigest,
+  bool Function()? cancelled,
 ) async {
   ui.ImmutableBuffer? buffer;
   ui.ImageDescriptor? descriptor;
   ui.Codec? codec;
   ui.Image? image;
   try {
-    buffer = await ui.ImmutableBuffer.fromUint8List(
-      await file.file.readAsBytes(),
-    );
+    final input = BytesBuilder(copy: false);
+    await for (final chunk in file.openRead()) {
+      if (cancelled?.call() == true) return;
+      input.add(chunk);
+    }
+    final bytes = input.takeBytes();
+    if (uploadedDigest != null &&
+        sha256.convert(bytes).toString() != uploadedDigest) {
+      return;
+    }
+    buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
     descriptor = await ui.ImageDescriptor.encoded(buffer);
     final sourceLongest = math.max(descriptor.width, descriptor.height);
     if (sourceLongest < 720 ||
@@ -49,20 +68,22 @@ Future<void> _addImageViews(
     image = (await codec.getNextFrame()).image;
     final content = await _unletterbox(image);
     for (final (label, region) in _regions(content, image)) {
-      if (views.length >= 15) break;
+      if (views.length >= 15 || cancelled?.call() == true) return;
       final dataUrl = await _encodeRegion(image, region);
       if (dataUrl != null) {
         views.add((label: '${file.name}的$label', dataUrl: dataUrl));
       }
     }
-    if (details.length < 12 && content.width >= content.height * 1.25) {
+    if (cancelled?.call() != true &&
+        details.length < 12 &&
+        content.width >= content.height * 1.25) {
       final rows = await _worksheetRows(image, content);
       for (final (index, row) in rows.indexed) {
         for (final (side, left, right) in [
           ('左', 0.0, 0.48),
           ('右', 0.46, 1.0),
         ]) {
-          if (details.length >= 12) return;
+          if (details.length >= 12 || cancelled?.call() == true) return;
           final dataUrl = await _encodeRegion(
             image,
             ui.Rect.fromLTRB(

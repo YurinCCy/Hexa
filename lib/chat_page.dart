@@ -21,6 +21,7 @@ import 'molecule_structure_view.dart';
 import 'motion_disclosure.dart';
 import 'offline_structure.dart';
 import 'offline_structure_page.dart';
+import 'sketch_page.dart';
 import 'structure_crop.dart';
 import 'structure_editor.dart';
 import 'synthesis_route.dart';
@@ -28,6 +29,7 @@ import 'synthesis_route_view.dart';
 import 'worksheet_correction.dart';
 import 'worksheet_attachment_page.dart';
 import 'worksheet_repair_page.dart';
+import 'worksheet_scope.dart';
 import 'worksheet_scroll.dart';
 
 const _storageKey = 'deepseek_api_key';
@@ -128,6 +130,8 @@ class ChatPage extends StatefulWidget {
 
 class _ChatPageState extends State<ChatPage> {
   final _draft = TextEditingController();
+  var _tab = 0;
+  var _openedSketch = false;
   final _composerFocus = FocusNode();
   final _scroll = WorksheetScrollController();
   final _worksheetHeadings = <(int, String), GlobalKey>{};
@@ -260,9 +264,13 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> _loadKeyStatus() async {
     try {
-      final savedChats = await widget.history.load();
+      final history = widget.history;
+      final savedChats = await history.load();
       if (!mounted) return;
       _history.addAll(savedChats);
+      if (history is FileChatHistory && history.unreadableRecordCount > 0) {
+        _error = '有 ${history.unreadableRecordCount} 条历史暂时无法打开，原记录已保留。';
+      }
     } catch (_) {
       if (!mounted) return;
       _historyReadable = false;
@@ -707,9 +715,10 @@ class _ChatPageState extends State<ChatPage> {
     QuestionAnswer answer,
   ) {
     if (!answer.synthesis) return null;
-    final draft = _chat.worksheetDrafts[(sourceIndex, answer.label)];
+    var draft = _chat.worksheetDrafts[(sourceIndex, answer.label)];
     int? resultIndex;
     (WorksheetCorrection, QuestionAnswer)? lastAttempt;
+    int? lastAttemptIndex;
     final lastCompletedPrompt = (_messages.length ~/ 2) * 2 - 2;
     for (var index = lastCompletedPrompt; index > sourceIndex; index -= 2) {
       final request = _messages[index];
@@ -724,10 +733,15 @@ class _ChatPageState extends State<ChatPage> {
           .firstOrNull;
       if (result == null) continue;
       lastAttempt ??= (correction, result);
+      lastAttemptIndex ??= index + 1;
       if (result.hasDrawableRoute) {
         resultIndex = index + 1;
         break;
       }
+    }
+    if (lastAttempt case (final correction, final result)
+        when result.needsRouteReview) {
+      draft ??= correction;
     }
     if (resultIndex != null &&
         resultIndex >= replyIndex &&
@@ -772,10 +786,13 @@ class _ChatPageState extends State<ChatPage> {
                 ) &&
                 submitted.target == draft.target) {
           return _WorksheetProgress(
-            '结构已确认 · 可重试',
+            '路线待重试',
             Icons.fact_check_outlined,
             _WorksheetProgressState.recalculationNeedsReview,
-            reviewAnswer: result,
+            resultIndex: lastAttemptIndex,
+            reviewAnswer: replyIndex == lastAttemptIndex ? result : null,
+            confirmedMaterials: true,
+            confirmedTarget: true,
           );
         }
         return const _WorksheetProgress(
@@ -797,6 +814,8 @@ class _ChatPageState extends State<ChatPage> {
         label,
         Icons.bookmark_outline,
         _WorksheetProgressState.draft,
+        confirmedMaterials: materialsConfirmed,
+        confirmedTarget: draft.target != null,
       );
     }
     return answer.needsRouteReview
@@ -921,15 +940,18 @@ class _ChatPageState extends State<ChatPage> {
           .firstOrNull;
       final candidates = answer?.reviewCandidates;
       if (candidates != null) {
-        if (candidates.materials.length >= materials.length &&
-                materialConstraint == null ||
-            candidates.materialConstraint != null &&
-                candidates.materials.isNotEmpty) {
-          materials = candidates.materials;
+        final confirmed = chat.messages[index].worksheetCorrection;
+        if (confirmed?.materialsConfirmed != true) {
+          if (candidates.materials.length >= materials.length &&
+                  materialConstraint == null ||
+              candidates.materialConstraint != null &&
+                  candidates.materials.isNotEmpty) {
+            materials = candidates.materials;
+          }
+          materialConstraint =
+              candidates.materialConstraint ?? materialConstraint;
         }
-        target = candidates.target ?? target;
-        materialConstraint =
-            candidates.materialConstraint ?? materialConstraint;
+        if (confirmed?.target == null) target = candidates.target ?? target;
       }
     }
     final excluded =
@@ -1113,7 +1135,11 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
-  bool _canSendCorrection(ChatSession chat, _WorksheetRepair item) {
+  bool _canSendCorrection(
+    ChatSession chat,
+    _WorksheetRepair item, {
+    bool requireCurrentAttachment = true,
+  }) {
     if (item.sourceIndex < 0 ||
         item.sourceIndex >= chat.messages.length ||
         item.sourceIndex.isOdd ||
@@ -1134,11 +1160,48 @@ class _ChatPageState extends State<ChatPage> {
     final attachments = chat.worksheetAttachments(item.sourceIndex);
     final now = DateTime.now();
     return attachments.any((file) => file.isImage) &&
-        !attachments.any((file) => file.expiredAt(now));
+        (!requireCurrentAttachment ||
+            !attachments.any((file) => file.expiredAt(now)));
+  }
+
+  Map<(int, String), WorksheetCorrection> _savedWorksheetCorrections(
+    ChatSession chat, {
+    bool pendingOnly = false,
+  }) {
+    final latest = <(int, String), WorksheetCorrection>{};
+    final seen = <(int, String)>{};
+    for (var i = (chat.messages.length ~/ 2) * 2 - 2; i >= 0; i -= 2) {
+      final message = chat.messages[i];
+      final source = message.worksheetSourceIndex;
+      final correction = message.worksheetCorrection;
+      if (source == null ||
+          correction == null ||
+          message.legacyStructureReading) {
+        continue;
+      }
+      final result = chat.messages[i + 1].answers
+          .where((answer) => answer.label == correction.label)
+          .firstOrNull;
+      final key = (source, correction.label);
+      if (result != null &&
+          seen.add(key) &&
+          (!pendingOnly || result.needsRouteReview)) {
+        latest[key] = correction;
+      }
+    }
+    return {
+      ...chat.worksheetDrafts,
+      for (final entry in latest.entries)
+        if (!chat.worksheetDrafts.containsKey(entry.key))
+          entry.key: entry.value,
+    };
   }
 
   List<_WorksheetRepair> _readyCorrections(ChatSession chat) => [
-    for (final entry in chat.worksheetDrafts.entries)
+    for (final entry in _savedWorksheetCorrections(
+      chat,
+      pendingOnly: true,
+    ).entries)
       if (_canSendCorrection(chat, (
         sourceIndex: entry.key.$1,
         correction: entry.value,
@@ -1146,7 +1209,10 @@ class _ChatPageState extends State<ChatPage> {
         (sourceIndex: entry.key.$1, correction: entry.value),
   ];
 
-  Future<void> _recalculateSaved({(int, String)? selected}) async {
+  Future<void> _recalculateSaved({
+    (int, String)? selected,
+    String requestText = '',
+  }) async {
     if (_loading ||
         _sending ||
         _picking ||
@@ -1156,12 +1222,34 @@ class _ChatPageState extends State<ChatPage> {
       return;
     }
     final chat = _chat;
-    final ready = [
-      for (final item in _readyCorrections(chat))
-        if (selected == null ||
-            selected == (item.sourceIndex, item.correction.label))
-          item,
-    ];
+    if (selected != null) {
+      final correction = _savedWorksheetCorrections(chat)[selected];
+      if (correction == null) return;
+      final item = (sourceIndex: selected.$1, correction: correction);
+      if (!_canSendCorrection(chat, item, requireCurrentAttachment: false)) {
+        return;
+      }
+      FocusScope.of(context).unfocus();
+      if (_worksheetExpired(chat, item.sourceIndex)) {
+        if (await _renewWorksheet(
+              context,
+              chat,
+              item.sourceIndex,
+              correction.label,
+            ) ==
+            null) {
+          return;
+        }
+      }
+      if (!mounted ||
+          !identical(_chat, chat) ||
+          !_canSendCorrection(chat, item)) {
+        return;
+      }
+      await _send(requestText, repair: item);
+      return;
+    }
+    final ready = _readyCorrections(chat);
     if (ready.isEmpty) return;
     FocusScope.of(context).unfocus();
     if (ready.length == 1) {
@@ -1179,11 +1267,14 @@ class _ChatPageState extends State<ChatPage> {
         if (!mounted || _chat.id != chat.id || cancellation.cancelled) break;
         if (!_canSendCorrection(chat, item)) continue;
         setState(() => _batchProgress = (index + 1, ready.length));
+        final previousLength = chat.messages.length;
         await _send('', repair: item, batchCancellation: cancellation);
-        if (!chat.worksheetDrafts.containsKey((
-          item.sourceIndex,
-          item.correction.label,
-        ))) {
+        if (chat.messages.length == previousLength + 2 &&
+            chat.messages.last.answers.any(
+              (answer) =>
+                  answer.label == item.correction.label &&
+                  answer.hasDrawableRoute,
+            )) {
           completed++;
         }
       }
@@ -1229,18 +1320,108 @@ class _ChatPageState extends State<ChatPage> {
     }
     final source = chat.messages[index];
     final content = supplement == null
-        ? message.text
+        ? message.worksheetCorrection?.userMessage ?? message.text
         : '请只重新核对并解答「${supplement.label}」，沿用原题的限制。'
               '附件先列原题，最后一个附件是${supplement.endpoint}的补传近照。近照只用来核对指定结构，题号和目标顺序以原题为准。'
               '如仍无法确认结构，请继续标记待核对。\n\n原提问\n${source.text}';
     return ChatMessage(
       message.role,
       content,
+      worksheetSourceIndex: index,
       attachments: [
         ...chat.worksheetAttachments(index),
         ...message.attachments,
       ],
     );
+  }
+
+  Future<WorksheetAttachmentMatch?> _chooseWorksheetAttachment(
+    List<WorksheetAttachmentMatch> matches,
+  ) => showDialog<WorksheetAttachmentMatch>(
+    context: context,
+    builder: (context) => SimpleDialog(
+      title: const Text('选择本次要使用的原题附件'),
+      children: [
+        for (final match in matches)
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, match),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(match.attachment.name),
+                Text(
+                  '第 ${match.sourceIndex ~/ 2 + 1} 次提问 · 附件 ${match.attachmentIndex + 1}'
+                  '${match.attachment.expiredAt(DateTime.now()) ? ' · 已过期' : ''}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+      ],
+    ),
+  );
+
+  Future<bool> _retryFromComposer(String input) async {
+    final request = WorksheetRetryRequest.parse(input);
+    final chat = _chat;
+    if (request == null ||
+        !_keySaved ||
+        _demo ||
+        !chat.messages.any(
+          (message) => message.attachments.any((item) => item.isImage),
+        )) {
+      return false;
+    }
+    final currentSource = _reviewSourceIndex(chat.messages.length - 1);
+    if (!request.hasSelector && currentSource == null) return false;
+    final matches = [
+      for (final entry in _savedWorksheetCorrections(chat).entries)
+        if (entry.value.materialsConfirmed &&
+            entry.value.target != null &&
+            (request.hasSelector || entry.key.$1 == currentSource) &&
+            request.matches(entry.key.$2) &&
+            _canSendCorrection(chat, (
+              sourceIndex: entry.key.$1,
+              correction: entry.value,
+            ), requireCurrentAttachment: false))
+          entry.key,
+    ];
+    if (matches.isEmpty) {
+      setState(() => _error = '找不到原料和产物均已确认的目标。请核对重算的题号和目标序号。');
+      return true;
+    }
+    final selected = matches.length == 1
+        ? matches.single
+        : await showDialog<(int, String)>(
+            context: context,
+            builder: (context) => SimpleDialog(
+              title: const Text('要重算哪个目标？'),
+              children: [
+                for (final key in matches)
+                  SimpleDialogOption(
+                    onPressed: () => Navigator.pop(context, key),
+                    child: ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(key.$2),
+                      subtitle: Text(
+                        '第 ${key.$1 ~/ 2 + 1} 条提问 · ${chat.messages[key.$1].attachments.first.name}',
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          );
+    if (mounted &&
+        identical(_chat, chat) &&
+        selected != null &&
+        _draft.text.trim() == input) {
+      await _recalculateSaved(selected: selected, requestText: input);
+    }
+    return true;
   }
 
   Future<void> _send(
@@ -1264,8 +1445,13 @@ class _ChatPageState extends State<ChatPage> {
         (_batchCancellation != null && batchCancellation == null)) {
       return;
     }
+    if (!scoped && files.isEmpty && await _retryFromComposer(input)) return;
+    if (!mounted) return;
+    final fromComposer = !scoped || (repair != null && input.isNotEmpty);
     final question = repair != null
-        ? repair.correction.userMessage
+        ? input.isEmpty
+              ? repair.correction.userMessage
+              : input
         : supplement != null
         ? '补传近照 · ${supplement.label}'
         : input.isEmpty
@@ -1285,7 +1471,7 @@ class _ChatPageState extends State<ChatPage> {
           worksheetCorrection: repair?.correction,
         ),
       );
-      if (!scoped) _draft.clear();
+      if (fromComposer) _draft.clear();
       _error = null;
       _retryDraft = false;
       _partialAnswer.value = '';
@@ -1297,6 +1483,7 @@ class _ChatPageState extends State<ChatPage> {
     });
     if (batchCancellation == null || _nearLatest) _scrollToBottom();
 
+    WorksheetAttachmentMatch? selectedWorksheet;
     try {
       final ChatMessage answer;
       if (_demo) {
@@ -1364,6 +1551,10 @@ class _ChatPageState extends State<ChatPage> {
               apiKey: key,
               original: _withWorksheet(chat, repair.sourceIndex),
               correction: repair.correction,
+              sourceCandidates: messages[repair.sourceIndex + 1].answers
+                  .where((answer) => answer.label == repair.correction.label)
+                  .firstOrNull
+                  ?.reviewCandidates,
               cancellation: cancellation,
             ),
           );
@@ -1381,7 +1572,13 @@ class _ChatPageState extends State<ChatPage> {
                   ),
                 ];
           final imageViews = supplement == null && files.isNotEmpty
-              ? await cancellation.wait(prepareAttachmentViews(files))
+              ? await cancellation.wait(
+                  prepareAttachmentViews(
+                    files,
+                    uploaded: messages.last.attachments,
+                    cancelled: () => cancellation.cancelled,
+                  ),
+                )
               : const <AttachmentView>[];
           if (!mounted) return;
           answer = await cancellation.wait(
@@ -1391,6 +1588,8 @@ class _ChatPageState extends State<ChatPage> {
               stream: true,
               imageViews: imageViews,
               reviewLabel: supplement?.label,
+              chooseWorksheetAttachment: _chooseWorksheetAttachment,
+              onWorksheetAttachment: (match) => selectedWorksheet = match,
               cancellation: cancellation,
               onProgress: files.isEmpty && !_diagramRequest.hasMatch(question)
                   ? (markdown) {
@@ -1411,6 +1610,16 @@ class _ChatPageState extends State<ChatPage> {
       _sendCancellation = null;
       final showNewReply = !_nearLatest;
       setState(() {
+        if (selectedWorksheet case final selected?) {
+          final source = messages[selected.sourceIndex];
+          final useOriginal = source.attachments.length == 1;
+          messages[messages.length - 1] = ChatMessage(
+            ChatRole.user,
+            question,
+            worksheetSourceIndex: useOriginal ? selected.sourceIndex : null,
+            attachments: useOriginal ? const [] : [selected.attachment],
+          );
+        }
         _latestReply = _partialAnswer.value.isEmpty
             ? (chat.id, messages.length)
             : null;
@@ -1458,8 +1667,9 @@ class _ChatPageState extends State<ChatPage> {
       setState(() {
         messages.removeLast();
         _partialAnswer.value = '';
-        if (!scoped) _draft.text = input;
-        _retryDraft = !scoped && error is! ChatCancelled && _keySaved && !_demo;
+        if (fromComposer) _draft.text = input;
+        _retryDraft =
+            fromComposer && error is! ChatCancelled && _keySaved && !_demo;
         _error = error is ChatCancelled
             ? repair == null
                   ? '已停止。草稿和附件已保留。'
@@ -1571,9 +1781,12 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
-  void _useRecognizedStructure(String smiles) {
+  void _useRecognizedStructure(
+    String smiles, {
+    SketchQuestionRole role = SketchQuestionRole.reference,
+  }) {
     final existing = _draft.text.trimRight();
-    final reference = '已确认的结构 SMILES：$smiles';
+    final reference = '${role.promptLabel}：$smiles';
     if (existing.split('\n').contains(reference)) return;
     final text = existing.isEmpty
         ? '$reference\n'
@@ -1583,6 +1796,26 @@ class _ChatPageState extends State<ChatPage> {
       selection: TextSelection.collapsed(offset: text.length),
     );
   }
+
+  void _selectTab(int index) {
+    if (_tab == index) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _tab = index;
+      _openedSketch |= index == 1;
+    });
+  }
+
+  Widget _tabs() => NavigationBar(
+    height: 60,
+    backgroundColor: Theme.of(context).colorScheme.surface,
+    selectedIndex: _tab,
+    onDestinationSelected: _selectTab,
+    destinations: const [
+      NavigationDestination(icon: Icon(Icons.chat_bubble_outline), label: '问答'),
+      NavigationDestination(icon: Icon(Icons.edit_outlined), label: '绘图'),
+    ],
+  );
 
   Future<void> _editStructure([ChatMessage? message]) async {
     if (!HexaMotion.canOpenRoute(context)) return;
@@ -1794,6 +2027,44 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  Widget _composerStatus(BuildContext context, bool online) {
+    final theme = Theme.of(context);
+    final style = theme.textTheme.labelMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    if (!online) return Text(_demo ? '离线演示' : '未配置 DeepSeek Key', style: style);
+
+    const model = 'DeepSeek · ${DeepSeekClient.modelName}';
+    const notice = '回答由 AI 生成，可能有错误。';
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final combined = '$model  ·  $notice';
+        final width = TextPainter.computeWidth(
+          text: TextSpan(
+            text: combined,
+            style: DefaultTextStyle.of(context).style.merge(style),
+          ),
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+        );
+        if (width <= constraints.maxWidth) {
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(model, style: style),
+              Text('  ·  ', style: style),
+              Text(notice, style: style),
+            ],
+          );
+        }
+        return Tooltip(
+          message: model,
+          child: Text(notice, style: style),
+        );
+      },
+    );
+  }
+
   @override
   void dispose() {
     _activeCancellation?.cancel();
@@ -1816,6 +2087,21 @@ class _ChatPageState extends State<ChatPage> {
     final ready = _demo || !_keySaved
         ? const <_WorksheetRepair>[]
         : _readyCorrections(_chat);
+    final renewable = <(int, String)>{
+      if (online)
+        for (final entry in _savedWorksheetCorrections(
+          _chat,
+          pendingOnly: true,
+        ).entries)
+          if (entry.value.materialsConfirmed &&
+              entry.value.target != null &&
+              _canSendCorrection(_chat, (
+                sourceIndex: entry.key.$1,
+                correction: entry.value,
+              ), requireCurrentAttachment: false) &&
+              _worksheetExpired(_chat, entry.key.$1))
+            entry.key,
+    };
     final window = MediaQuery.of(context);
     // History owns its keyboard. Keep the chat's resting safe area while the
     // panel is open and as its keyboard finishes dismissing.
@@ -1838,6 +2124,7 @@ class _ChatPageState extends State<ChatPage> {
       _ => null,
     };
     final page = Scaffold(
+      bottomNavigationBar: keyboardInset == 0 ? _tabs() : null,
       appBar: AppBar(
         backgroundColor: colors.surface,
         title: Column(
@@ -1947,6 +2234,10 @@ class _ChatPageState extends State<ChatPage> {
                             for (final item in ready)
                               if (item.sourceIndex == sourceIndex &&
                                   (messageIndex == item.sourceIndex + 1 ||
+                                      _messages[messageIndex - 1]
+                                              .worksheetCorrection
+                                              ?.label ==
+                                          item.correction.label ||
                                       !_messages[item.sourceIndex + 1].answers
                                           .any(
                                             (answer) =>
@@ -1954,6 +2245,13 @@ class _ChatPageState extends State<ChatPage> {
                                                 item.correction.label,
                                           )))
                                 item.correction.label,
+                            if (sourceIndex != null)
+                              for (final answer in message.answers)
+                                if (renewable.contains((
+                                  sourceIndex,
+                                  answer.label,
+                                )))
+                                  answer.label,
                           };
                           final latest =
                               _latestReply == (_chat.id, messageIndex);
@@ -2075,7 +2373,11 @@ class _ChatPageState extends State<ChatPage> {
                                             : (label) => _recalculateSaved(
                                                 selected: (sourceIndex, label),
                                               ),
-                                        batchCount: ready.length,
+                                        batchCount:
+                                            sourceIndex != null &&
+                                                messageIndex == sourceIndex + 1
+                                            ? ready.length
+                                            : 0,
                                         onRecalculateBatch: disabled
                                             ? null
                                             : _recalculateSaved,
@@ -2175,17 +2477,7 @@ class _ChatPageState extends State<ChatPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (keyboardInset == 0)
-                      Text(
-                        _demo
-                            ? '离线演示'
-                            : _keySaved
-                            ? 'DeepSeek · ${DeepSeekClient.modelName}'
-                            : '未配置 DeepSeek Key',
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
+                    if (keyboardInset == 0) _composerStatus(context, online),
                     const SizedBox(height: 4),
                     if (!_sending && _attachments.isNotEmpty)
                       Padding(
@@ -2288,7 +2580,36 @@ class _ChatPageState extends State<ChatPage> {
         ),
       ),
     );
-    return MediaQuery(data: chatWindow, child: page);
+    return IndexedStack(
+      index: _tab,
+      sizing: StackFit.expand,
+      children: [
+        ExcludeFocus(
+          excluding: _tab != 0,
+          child: TickerMode(
+            enabled: _tab == 0,
+            child: MediaQuery(data: chatWindow, child: page),
+          ),
+        ),
+        if (_openedSketch)
+          ExcludeFocus(
+            excluding: _tab != 1,
+            child: TickerMode(
+              enabled: _tab == 1,
+              child: SketchPage(
+                draw: widget.drawMolecules,
+                bottomNavigationBar: _tabs(),
+                onQuestion: disabled
+                    ? null
+                    : (smiles, role) {
+                        _useRecognizedStructure(smiles, role: role);
+                        _selectTab(0);
+                      },
+              ),
+            ),
+          ),
+      ],
+    );
   }
 }
 
@@ -2309,6 +2630,8 @@ class _WorksheetProgress {
     this.state, {
     this.resultIndex,
     this.reviewAnswer,
+    this.confirmedMaterials = false,
+    this.confirmedTarget = false,
   });
 
   final String label;
@@ -2316,6 +2639,8 @@ class _WorksheetProgress {
   final _WorksheetProgressState state;
   final int? resultIndex;
   final QuestionAnswer? reviewAnswer;
+  final bool confirmedMaterials;
+  final bool confirmedTarget;
 
   bool get superseded => state == _WorksheetProgressState.superseded;
 }
@@ -2393,7 +2718,6 @@ class _AssistantReply extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
     final allAnswers = [
       for (final answer in message.answers)
         (answer, repairProgress?.call(answer)),
@@ -2427,7 +2751,12 @@ class _AssistantReply extends StatelessWidget {
         )
         .length;
     final text = completed.isEmpty
-        ? message.text
+        ? [
+            if (message.text.isNotEmpty) message.text,
+            if (message.batchIncomplete &&
+                !message.text.contains(worksheetIncompleteNotice))
+              worksheetIncompleteNotice,
+          ].join('\n\n')
         : message.text
               .split('\n\n')
               .where((part) => part.trim() != worksheetIncompleteNotice)
@@ -2463,6 +2792,9 @@ class _AssistantReply extends StatelessWidget {
             key: historyKey,
             pending: pending,
             onOpenResult: () => onOpenResult!(replyIndex, answer.label),
+            navigation: answers.length > 1
+                ? _questionNavigation(context, answers, compact: true)
+                : null,
             entries: [
               for (final (answer, replyIndex) in completed)
                 (
@@ -2491,74 +2823,19 @@ class _AssistantReply extends StatelessWidget {
                 ),
             ],
           ),
-        if (answers.length > 1)
+        if (answers.length > 1 && firstResult == null)
           Padding(
             padding: const EdgeInsets.only(top: 8, bottom: 4),
             child: Align(
               alignment: AlignmentDirectional.centerStart,
-              child: PopupMenuButton<String>(
-                tooltip: '跳转到题目',
-                position: PopupMenuPosition.under,
-                popUpAnimationStyle: HexaMotion.menuStyle(context),
-                onSelected: onNavigateToAnswer,
-                borderRadius: BorderRadius.circular(12),
-                clipBehavior: Clip.antiAlias,
-                itemBuilder: (_) => [
-                  for (final (answer, progress) in answers)
-                    PopupMenuItem(
-                      value: answer.label,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 6),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(answer.label),
-                            if (progress?.label ??
-                                    (answer.needsRouteReview ? '待核对' : null)
-                                case final status?)
-                              Text(
-                                status,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: colors.onSurfaceVariant,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                ],
-                child: Ink(
-                  decoration: BoxDecoration(
-                    color: colors.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 48),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.list_alt_outlined, size: 18),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            '题目导航',
-                            style: theme.textTheme.titleSmall,
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        const Icon(Icons.expand_more, size: 18),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
+              child: _questionNavigation(context, answers),
             ),
           ),
         for (final (index, (answer, progress)) in answers.indexed) ...[
-          if (index > 0 || text.isNotEmpty || completed.isNotEmpty)
-            const Divider(height: 24),
+          if (index > 0 || (firstResult == null && text.isNotEmpty))
+            const Divider(height: 24)
+          else if (firstResult != null)
+            const SizedBox(height: 12),
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: Semantics(
@@ -2570,7 +2847,9 @@ class _AssistantReply extends StatelessWidget {
           ),
           if (progress != null &&
               progress.state != _WorksheetProgressState.awaitingRecalculation &&
-              progress.state != _WorksheetProgressState.recalculating)
+              progress.state != _WorksheetProgressState.recalculating &&
+              progress.state !=
+                  _WorksheetProgressState.recalculationNeedsReview)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: Chip(
@@ -2583,7 +2862,7 @@ class _AssistantReply extends StatelessWidget {
             _worksheetStatusCard(
               context,
               answer,
-              progress?.state,
+              progress,
               recalculation: _recalculationActions(answer.label, firstReady),
             )
           else if (progress?.state == _WorksheetProgressState.recalculating)
@@ -2591,19 +2870,35 @@ class _AssistantReply extends StatelessWidget {
               liveRegion: true,
               child: Text(progress!.label, style: theme.textTheme.bodyMedium),
             )
+          else if (progress?.state ==
+                  _WorksheetProgressState.recalculationNeedsReview &&
+              progress?.reviewAnswer == null)
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton.icon(
+                onPressed: () =>
+                    onOpenResult?.call(progress!.resultIndex!, answer.label),
+                icon: const Icon(Icons.arrow_forward),
+                label: const Text('查看最近重算结果'),
+              ),
+            )
           else if (progress?.reviewAnswer case final review?)
             _worksheetStatusCard(
               context,
               review,
-              progress?.state,
-              recalculation: _recalculationActions(answer.label, firstReady),
+              progress,
+              recalculation: _recalculationActions(
+                answer.label,
+                firstReady,
+                retry: true,
+              ),
             )
           else ...[
             if (answer.needsRouteReview)
               _worksheetStatusCard(
                 context,
                 answer,
-                progress?.state,
+                progress,
                 recalculation: _recalculationActions(answer.label, firstReady),
               )
             else if (answer.routeNote.isNotEmpty)
@@ -2648,12 +2943,82 @@ class _AssistantReply extends StatelessWidget {
     );
   }
 
-  List<Widget> _recalculationActions(String label, String? firstReady) => [
+  Widget _questionNavigation(
+    BuildContext context,
+    List<(QuestionAnswer, _WorksheetProgress?)> answers, {
+    bool compact = false,
+  }) {
+    final theme = Theme.of(context);
+    return PopupMenuButton<String>(
+      tooltip: compact ? '题目导航' : '跳转到题目',
+      position: PopupMenuPosition.under,
+      popUpAnimationStyle: HexaMotion.menuStyle(context),
+      onSelected: onNavigateToAnswer,
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      icon: compact ? const Icon(Icons.list_alt_outlined) : null,
+      itemBuilder: (_) => [
+        for (final (answer, progress) in answers)
+          PopupMenuItem(
+            value: answer.label,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(answer.label),
+                  if (progress?.label ??
+                          (answer.needsRouteReview ? '待核对' : null)
+                      case final status?)
+                    Text(
+                      status,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+      ],
+      child: compact
+          ? null
+          : Ink(
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.list_alt_outlined, size: 18),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text('题目导航', style: theme.textTheme.titleSmall),
+                    ),
+                    const SizedBox(width: 4),
+                    const Icon(Icons.expand_more, size: 18),
+                  ],
+                ),
+              ),
+            ),
+    );
+  }
+
+  List<Widget> _recalculationActions(
+    String label,
+    String? firstReady, {
+    bool retry = false,
+  }) => [
     if (readyLabels.contains(label))
       FilledButton.tonalIcon(
         onPressed: onRecalculate == null ? null : () => onRecalculate!(label),
         icon: const Icon(Icons.refresh),
-        label: const Text('发送修正并重算'),
+        label: Text(retry ? '使用已确认结构重试' : '发送修正并重算'),
       ),
     if (batchCount > 1 && label == firstReady)
       TextButton(
@@ -2665,13 +3030,21 @@ class _AssistantReply extends StatelessWidget {
   Widget _worksheetStatusCard(
     BuildContext context,
     QuestionAnswer answer,
-    _WorksheetProgressState? state, {
+    _WorksheetProgress? progress, {
     bool historical = false,
     List<Widget> recalculation = const [],
   }) {
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
+    final state = progress?.state;
     final ready = state == _WorksheetProgressState.awaitingRecalculation;
+    final confirmedMaterials = progress?.confirmedMaterials == true;
+    final confirmedTarget = progress?.confirmedTarget == true;
+    final confirmed = confirmedMaterials && confirmedTarget;
+    final candidates = ready || confirmed
+        ? null
+        : (historical ? null : reviewCandidatesFor?.call(answer)) ??
+              answer.reviewCandidates;
     final color = switch ((ready, dark)) {
       (true, false) => const Color(0xffe4f4e7),
       (true, true) => const Color(0xff1d352a),
@@ -2680,7 +3053,7 @@ class _AssistantReply extends StatelessWidget {
     };
     final title = switch (state) {
       _WorksheetProgressState.awaitingRecalculation => '结构核对完成',
-      _WorksheetProgressState.recalculationNeedsReview => '重算结果待核对',
+      _WorksheetProgressState.recalculationNeedsReview => '本次未生成通过核验的路线',
       _ => historical ? '当时的核对提示' : '路线待核对',
     };
     return DecoratedBox(
@@ -2728,10 +3101,22 @@ class _AssistantReply extends StatelessWidget {
                 key: ValueKey(answer.routeNote),
                 text: answer.routeNote,
               ),
-            if (((historical ? null : reviewCandidatesFor?.call(answer)) ??
-                    answer.reviewCandidates)
-                case final candidates? when !ready)
-              _candidateStructures(context, answer.label, candidates),
+            if (confirmed) ...[
+              const SizedBox(height: 6),
+              Text('题设原料和目标产物已确认。', style: theme.textTheme.bodySmall),
+            ],
+            if (candidates != null)
+              _candidateStructures(
+                context,
+                answer.label,
+                WorksheetCandidates(
+                  materials: confirmedMaterials
+                      ? const []
+                      : candidates.materials,
+                  target: confirmedTarget ? null : candidates.target,
+                  materialConstraint: candidates.materialConstraint,
+                ),
+              ),
             if (showReviewUpload && !historical) ...[
               const SizedBox(height: 12),
               Wrap(
@@ -2746,10 +3131,10 @@ class _AssistantReply extends StatelessWidget {
                           ? null
                           : () => onCorrectRoute!(answer),
                       icon: const Icon(Icons.edit_outlined),
-                      label: const Text('修正结构'),
+                      label: Text(confirmed ? '编辑已确认结构' : '修正结构'),
                     ),
                   ),
-                  if (!ready)
+                  if (!ready && !confirmed)
                     MotionPress(
                       builder: (states) => TextButton.icon(
                         statesController: states,
@@ -2779,6 +3164,9 @@ class _AssistantReply extends StatelessWidget {
         (candidates.materials.length == 1 ? '起始物' : '原料 ${index + 1}', item),
       if (candidates.target case final target?) ('目标产物', target),
     ];
+    if (entries.isEmpty && candidates.materialConstraint == null) {
+      return const SizedBox.shrink();
+    }
     final drawings = [
       for (final (_, item) in entries)
         if (item.smiles != null) item,
@@ -2856,10 +3244,12 @@ class _WorksheetResultSummary extends StatefulWidget {
     required this.pending,
     required this.onOpenResult,
     required this.entries,
+    this.navigation,
   });
 
   final int pending;
   final VoidCallback onOpenResult;
+  final Widget? navigation;
   final List<({String label, VoidCallback open, WidgetBuilder content})>
   entries;
 
@@ -2972,6 +3362,7 @@ class _WorksheetResultSummaryState extends State<_WorksheetResultSummary> {
                 ],
               ),
             ),
+            ?widget.navigation,
           ],
         ),
         const SizedBox(height: 6),

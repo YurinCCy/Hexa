@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:">
+  <title>Hexa 绘图对照</title>
+  <link rel="stylesheet" href="vendor/kekule.css">
+  <link rel="stylesheet" href="style.css">
+  <script src="vendor/kekule.min.js" defer></script>
+  <script src="comparison.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>绘图对照</h1>
+    <div class="tabs" aria-label="选择画布">
+      <button id="ocl-tab" type="button" aria-pressed="true">OpenChemLib</button>
+      <button id="kekule-tab" type="button" aria-pressed="false">Kekule.js</button>
+    </div>
+    <form>
+      <label for="smiles">结构 SMILES</label>
+      <div class="actions">
+        <input id="smiles" value="CC(O)CC" maxlength="400" autocapitalize="off" spellcheck="false">
+        <button id="load">载入两边</button>
+      </div>
+    </form>
+    <div class="stage">
+      <div id="ocl"></div>
+      <div id="kekule" class="inactive" inert></div>
+    </div>
+    <div class="actions result">
+      <button id="preview" type="button" disabled>核验并导出</button>
+      <output aria-live="polite" id="result">正在打开画布…</output>
+    </div>
+  </main>
+</body>
+</html>

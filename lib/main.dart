@@ -35,6 +35,7 @@ class HexaApp extends StatefulWidget {
             identifyMolecules: molecules.identify,
             inspectStructure: molecules.inspect,
             checkRouteStructures: molecules.checkRouteStructures,
+            checkRouteMolecules: molecules.checkRouteMolecules,
             alignAbsoluteStereo: molecules.alignAbsoluteStereo,
             onDiagnostic: kDebugMode
                 ? (event) => debugPrint('Hexa/DeepSeek $event')

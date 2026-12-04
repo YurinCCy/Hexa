@@ -128,6 +128,8 @@ class ChatSession {
               body['markdown'] as String,
               legacyStructureReading: legacyStructureReading,
               route: SynthesisRoute.parse(body['route']),
+              routeReviewPending: body['route_review_pending'] == true,
+              batchIncomplete: body['batch_incomplete'] == true,
               molecules: [
                 if (rawMolecules is List)
                   for (final rawMolecule in rawMolecules)
@@ -213,6 +215,10 @@ class FileChatHistory implements ChatHistory {
     : _directory = directory ?? getApplicationSupportDirectory;
 
   final Future<Directory> Function() _directory;
+  List<Object?>? _unreadable;
+  Future<void> _writeTail = Future.value();
+
+  int get unreadableRecordCount => _unreadable?.length ?? 0;
 
   Future<File> _file() async {
     final directory = await _directory();
@@ -224,20 +230,40 @@ class FileChatHistory implements ChatHistory {
   @override
   Future<List<ChatSession>> load() async {
     final file = await _file();
-    if (!await file.exists()) return [];
+    if (!await file.exists()) {
+      _unreadable = const [];
+      return [];
+    }
     final decoded = jsonDecode(await file.readAsString());
     if (decoded is! List) throw const FormatException('Invalid chat history');
-    return [for (final value in decoded) ?ChatSession.parse(value)]
+    final unreadable = <Object?>[];
+    final sessions = <ChatSession>[];
+    for (final value in decoded) {
+      final session = ChatSession.parse(value);
+      if (session == null) {
+        unreadable.add(value);
+      } else {
+        sessions.add(session);
+      }
+    }
+    _unreadable = unreadable;
+    return sessions
       ..sort((left, right) => right.updatedAt.compareTo(left.updatedAt));
   }
 
   @override
-  Future<void> save(List<ChatSession> sessions) async {
-    final json = jsonEncode([for (final session in sessions) session.toJson()]);
-    final file = await _file();
-    await file.parent.create(recursive: true);
-    final draft = File('${file.path}.tmp');
-    await draft.writeAsString(json, flush: true);
-    await draft.rename(file.path);
+  Future<void> save(List<ChatSession> sessions) {
+    final snapshot = [for (final session in sessions) session.toJson()];
+    final write = _writeTail.then((_) async {
+      if (_unreadable == null) await load();
+      final json = jsonEncode([...snapshot, ..._unreadable!]);
+      final file = await _file();
+      await file.parent.create(recursive: true);
+      final draft = File('${file.path}.tmp');
+      await draft.writeAsString(json, flush: true);
+      await draft.rename(file.path);
+    });
+    _writeTail = write.then<void>((_) {}, onError: (Object _) {});
+    return write;
   }
 }

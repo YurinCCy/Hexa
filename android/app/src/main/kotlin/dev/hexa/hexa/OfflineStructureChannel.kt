@@ -15,8 +15,10 @@ import android.os.Looper
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONArray
+import java.nio.ByteBuffer
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
+import java.nio.channels.FileChannel
 import java.util.concurrent.Executors
 
 internal class OfflineStructureChannel(
@@ -29,14 +31,20 @@ internal class OfflineStructureChannel(
     private val supported = assets.list("ocsr")?.toSet()?.containsAll(
         listOf("encoder.onnx", "decoder.onnx", "tokens.json"),
     ) == true
-    private var active: Request? = null
+    private var active: PendingRecognition? = null
+    private var closed = false
+    private var model: ModelSessions? = null // Accessed only on the worker.
 
     init {
         channel.setMethodCallHandler { call, result ->
+            if (closed) {
+                result.error("unavailable", null, null)
+                return@setMethodCallHandler
+            }
             when (call.method) {
                 "available" -> result.success(supported)
                 "cancel" -> {
-                    active?.takeIf { it.id == call.argument<String>("id") }?.cancel()
+                    active?.request?.takeIf { it.id == call.argument<String>("id") }?.cancel()
                     result.success(null)
                 }
                 "recognize" -> {
@@ -56,7 +64,7 @@ internal class OfflineStructureChannel(
     }
 
     private fun start(request: Request, image: ByteArray, result: MethodChannel.Result) {
-        active = request
+        active = PendingRecognition(request, result)
         executor.execute {
             val outcome = try {
                 recognize(request, image) to null
@@ -68,13 +76,13 @@ internal class OfflineStructureChannel(
                 null to "unavailable"
             }
             main.post {
-                if (active === request) {
-                    active = null
-                    if (request.cancelled || outcome.second != null) {
-                        result.error(if (request.cancelled) "cancelled" else outcome.second!!, null, null)
-                    } else {
-                        result.success(outcome.first)
-                    }
+                val pending = active?.takeIf { it.request === request } ?: return@post
+                active = null
+                val failure = if (request.cancelled) "cancelled" else outcome.second
+                if (failure == null) {
+                    pending.result.success(outcome.first)
+                } else {
+                    pending.result.error(failure, null, null)
                 }
             }
         }
@@ -83,33 +91,47 @@ internal class OfflineStructureChannel(
     private fun recognize(request: Request, image: ByteArray): String {
         request.check()
         val pixels = imageTensor(image)
-        val tokens = assets.open("ocsr/tokens.json").bufferedReader().use { JSONArray(it.readText()) }
         request.check()
+        val sessions = model ?: loadModel(request).also { model = it }
+        return OrtSession.RunOptions().use { run ->
+            request.attach(run)
+            try {
+                OnnxTensor.createTensor(sessions.environment, FloatBuffer.wrap(pixels), longArrayOf(1, 3, 384, 384)).use { input ->
+                    sessions.encoder.run(mapOf("image" to input), run).use { cross ->
+                        request.check()
+                        decode(request, sessions.environment, run, sessions.decoder, cross[0] as OnnxTensor, sessions.tokens)
+                    }
+                }
+            } finally {
+                request.detach()
+            }
+        }
+    }
+
+    private fun loadModel(request: Request): ModelSessions {
+        val tokens = assets.open("ocsr/tokens.json").bufferedReader().use { JSONArray(it.readText()) }
         val environment = OrtEnvironment.getEnvironment(OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR)
         return OrtSession.SessionOptions().use { options ->
             options.setIntraOpNumThreads(2)
             options.setInterOpNumThreads(1)
             options.setSessionLogLevel(OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR)
-            OrtSession.RunOptions().use { run ->
-                request.attach(run)
-                try {
-                    val encoderModel = assets.open("ocsr/encoder.onnx").use { it.readBytes() }
-                    environment.createSession(encoderModel, options).use { encoder ->
-                        request.check()
-                        OnnxTensor.createTensor(environment, FloatBuffer.wrap(pixels), longArrayOf(1, 3, 384, 384)).use { input ->
-                            encoder.run(mapOf("image" to input), run).use { cross ->
-                                request.check()
-                                val decoderModel = assets.open("ocsr/decoder.onnx").use { it.readBytes() }
-                                environment.createSession(decoderModel, options).use { decoder ->
-                                    decode(request, environment, run, decoder, cross[0] as OnnxTensor, tokens)
-                                }
-                            }
-                        }
-                    }
-                } finally {
-                    request.detach()
-                }
+            val encoderBuffer = mapAsset("ocsr/encoder.onnx")
+            val encoder = environment.createSession(encoderBuffer, options)
+            try {
+                request.check()
+                val decoderBuffer = mapAsset("ocsr/decoder.onnx")
+                val decoder = environment.createSession(decoderBuffer, options)
+                ModelSessions(environment, encoder, decoder, tokens, listOf(encoderBuffer, decoderBuffer))
+            } catch (error: Exception) {
+                encoder.close()
+                throw error
             }
+        }
+    }
+
+    private fun mapAsset(path: String): ByteBuffer = assets.openFd(path).use { asset ->
+        asset.createInputStream().channel.use { file ->
+            file.map(FileChannel.MapMode.READ_ONLY, asset.startOffset, asset.declaredLength)
         }
     }
 
@@ -190,10 +212,49 @@ internal class OfflineStructureChannel(
     }
 
     override fun close() {
+        if (closed) return
+        closed = true
         channel.setMethodCallHandler(null)
-        active?.cancel()
+        val pending = active
         active = null
-        executor.shutdown()
+        try {
+            pending?.request?.cancel()
+            pending?.result?.error("cancelled", null, null)
+        } finally {
+            clearModel()
+            executor.shutdown()
+        }
+    }
+
+    private class PendingRecognition(val request: Request, val result: MethodChannel.Result)
+
+    fun clearModel() {
+        if (!executor.isShutdown) executor.execute {
+            val cached = model
+            model = null
+            cached?.close()
+        }
+    }
+
+    private class ModelSessions(
+        val environment: OrtEnvironment,
+        val encoder: OrtSession,
+        val decoder: OrtSession,
+        val tokens: JSONArray,
+        // Keep the direct input buffers alive until both sessions are closed.
+        private var buffers: List<ByteBuffer>,
+    ) : AutoCloseable {
+        override fun close() {
+            try {
+                decoder.close()
+            } finally {
+                try {
+                    encoder.close()
+                } finally {
+                    buffers = emptyList()
+                }
+            }
+        }
     }
 
     private class Request(val id: String) {

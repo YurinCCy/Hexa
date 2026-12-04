@@ -65,6 +65,7 @@ class OfflineFailure implements Exception {
     'image' => '选区太小、对比度太低或无法读取。请重新框选。',
     'incomplete' => '模型未读出完整结构。请重新框选或手动输入。',
     'unsupported' => '候选含扩展标注或未指定的原子。请重新框选或手动输入。',
+    'cancelled' => '识别已取消。可以重新识别。',
     'timeout' => '设备识别超时。请缩小选区后重试。',
     'busy' => '上一轮识别仍在结束。请稍后重试。',
     'unavailable' => '此设备上的离线模型暂不可用。',

@@ -191,6 +191,15 @@ void main() {
     expect(confirmed, isEmpty);
   });
 
+  testWidgets('原生通道关闭后结束识别并显示取消状态', (tester) async {
+    await open(tester, () => throw PlatformException(code: 'cancelled'));
+    await tester.pumpAndSettle();
+    expect(find.text('识别已取消。可以重新识别。'), findsOneWidget);
+    expect(find.bySemanticsLabel('正在本机识别选区'), findsNothing);
+    expect(find.text('重新框选'), findsOneWidget);
+    expect(confirmed, isEmpty);
+  });
+
   testWidgets('返回取消本机任务，迟到的候选不会打开核对或进入草稿', (tester) async {
     final deferred = Completer<String>();
     await open(tester, () => deferred.future);

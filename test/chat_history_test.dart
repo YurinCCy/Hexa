@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +9,41 @@ import 'package:hexa/synthesis_route.dart';
 import 'package:hexa/worksheet_correction.dart';
 
 void main() {
+  test(
+    'Saving or removing readable history retains raw records that fail parsing',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'hexa-history-test-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final path = File(
+        '${directory.path}${Platform.pathSeparator}hexa-history.v1.json',
+      );
+      final good = ChatSession('readable', false, DateTime(2026), const [
+        ChatMessage(ChatRole.user, '问题'),
+        ChatMessage(ChatRole.assistant, '', batchIncomplete: true),
+      ]);
+      final unreadable = {
+        ...good.toJson(),
+        'id': 'unreadable',
+        'messages': [
+          {'role': 'user', 'content': '保留原文'},
+          {'role': 'assistant', 'content': '{'},
+        ],
+      };
+      await path.writeAsString(jsonEncode([good.toJson(), unreadable]));
+      final history = FileChatHistory(directory: () async => directory);
+      final loaded = await history.load();
+      expect(loaded.single.messages.last.batchIncomplete, isTrue);
+      expect(history.unreadableRecordCount, 1);
+      final firstSave = history.save(loaded);
+      final deleteReadable = history.save([]);
+      await Future.wait([firstSave, deleteReadable]);
+      expect(jsonDecode(await path.readAsString()), [unreadable]);
+      expect(await path.exists(), isTrue);
+    },
+  );
+
   test(
     'Local history round trips roles, mode, and mixture components',
     () async {

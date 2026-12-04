@@ -42,12 +42,15 @@ class WorksheetCandidates {
   static bool hasCarbonLimit(String? text) =>
       text != null && _carbonLimit.hasMatch(text);
 
-  static String _compactName(String value) =>
-      value.replaceAll(RegExp(r'[\s()（）,，\-－–]'), '');
-
   static bool nameInClause(String name, String clause) {
-    final normalized = _compactName(name);
-    return normalized.isNotEmpty && _compactName(clause).contains(normalized);
+    final key = _nameKey(name);
+    return _explicitNameParts(clause).map(_nameKey).contains(key);
+  }
+
+  static (String, bool) _nameKey(String name) {
+    final normalized = normalizeCompoundName(name);
+    final known = knownCompounds[normalized];
+    return (known ?? normalized, known != null);
   }
 
   static List<String> _explicitNameParts(String clause) {
@@ -55,7 +58,7 @@ class WorksheetCandidates {
         .replaceFirst(RegExp(r'^\s*(?:请\s*)?(?:以|用|原料为|原料[：:])\s*'), '')
         .split(RegExp(r'合成|制备|生成|为(?:主要|起始)?原料'))[0];
     return [
-      for (final piece in source.split(RegExp(r'[与和及、，,＋+]')))
+      for (final piece in source.split(RegExp(r'以及|[与和及、，＋+]|,(?![0-9])')))
         if (piece.trim().isNotEmpty &&
             !hasCarbonLimit(piece) &&
             !RegExp(r'任选|任意|可选|例如|等原料').hasMatch(piece))
@@ -83,6 +86,7 @@ class WorksheetCandidates {
   }) {
     final entries = value is List ? value : const [];
     final materials = <MoleculeStructure>[];
+    final acceptedNames = <(String, bool)>{};
     var drawings = clause == null ? 0 : '【结构图】'.allMatches(clause).length;
     for (final (index, item)
         in entries.take(WorksheetCorrection.maxMaterials + 1).indexed) {
@@ -93,7 +97,9 @@ class WorksheetCandidates {
       if (clause != null) {
         if (kind == 'drawn' && drawings > 0) {
           drawings--;
-        } else if (name == null || !nameInClause(name, clause)) {
+        } else if (name == null ||
+            !nameInClause(name, clause) ||
+            !acceptedNames.add(_nameKey(name))) {
           continue;
         }
       }
@@ -108,19 +114,11 @@ class WorksheetCandidates {
     // A complete, unambiguous name list is a text transcription. Reuse the
     // local structure lookup instead of a second model-generated structure.
     if (named.isNotEmpty && named.length == parts.length) return named;
-    final namedByKey = {
-      for (final item in named) normalizeCompoundName(item.name): item,
-    };
+    final namedByKey = {for (final item in named) _nameKey(item.name): item};
     return [
       for (final item in materials)
-        namedByKey[normalizeCompoundName(item.name)] ?? item,
-      for (final item in named)
-        if (!materials.any(
-          (entry) =>
-              normalizeCompoundName(entry.name) ==
-              normalizeCompoundName(item.name),
-        ))
-          item,
+        namedByKey.remove(_nameKey(item.name)) ?? item,
+      ...namedByKey.values,
     ].take(WorksheetCorrection.maxMaterials + 1).toList();
   }
 

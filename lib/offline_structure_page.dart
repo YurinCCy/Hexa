@@ -175,7 +175,7 @@ class _OfflineStructurePageState extends State<OfflineStructurePage> {
     if (candidate != null || _manual) {
       final instructions = candidate == null
           ? '对照选区输入 SMILES，再预览结构。'
-          : '请对照原图核对原子、取代位置和立体键。有出入时可修改 SMILES，再预览。';
+          : '请对照原图核对原子、取代位置和立体键。可绘图修正或修改 SMILES。';
       return StructureEditor(
         draw: widget.draw,
         source: _selection,
@@ -186,6 +186,7 @@ class _OfflineStructurePageState extends State<OfflineStructurePage> {
         confirmLabel: widget.confirmLabel,
         onRetry: _recrop,
         onReplaceSource: replace,
+        allowSketch: true,
         showManualInitially: scope == null || _manual,
       );
     }

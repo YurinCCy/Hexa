@@ -8,18 +8,31 @@ import 'package:http/http.dart' as http;
 
 import 'attachment_vision.dart';
 import 'chat_attachment.dart';
+import 'compound_names.dart';
 import 'molecule_renderer.dart'
     show
         AlignAbsoluteStereo,
+        CheckRouteMolecules,
         CheckRouteStructures,
         InspectStructure,
+        RouteMoleculeIssue,
         StructureFacts;
 import 'structure_review.dart';
 import 'synthesis_route.dart';
+import 'text_route_endpoints.dart';
 import 'worksheet_correction.dart';
 import 'worksheet_scope.dart';
 
 enum ChatRole { user, assistant }
+
+enum DeepSeekAnswerMode {
+  standard,
+  flashThinking,
+  proThinking;
+
+  String get model =>
+      this == proThinking ? 'deepseek-v4-pro' : DeepSeekClient.modelName;
+}
 
 const worksheetIncompleteNotice = '部分小题的答案或合成路线未完整生成。';
 
@@ -38,6 +51,7 @@ class ChatMessage {
     this.attachments = const [],
     this.answers = const [],
     this.batchIncomplete = false,
+    this.routeReviewPending = false,
     this.legacyStructureReading = false,
     this.worksheetSourceIndex,
     this.worksheetCorrection,
@@ -50,6 +64,7 @@ class ChatMessage {
   final List<ChatAttachment> attachments;
   final List<QuestionAnswer> answers;
   final bool batchIncomplete;
+  final bool routeReviewPending;
 
   /// Marks a historical recognition turn. It is displayed locally only.
   final bool legacyStructureReading;
@@ -69,6 +84,10 @@ class ChatMessage {
         : jsonEncode({
             'markdown': text,
             'route': route?.toJson(),
+            if (routeReviewPending && includeReviewCandidates)
+              'route_review_pending': true,
+            if (batchIncomplete && includeReviewCandidates)
+              'batch_incomplete': true,
             if (molecules.isNotEmpty)
               'molecules': [
                 for (final molecule in molecules) molecule.toJson(),
@@ -91,6 +110,7 @@ class ChatMessage {
   Map<String, Object> toRequestJson(
     DateTime now, {
     bool includeAttachments = true,
+    ChatAttachment? onlyAttachment,
   }) {
     if (role != ChatRole.user) {
       return {
@@ -104,6 +124,7 @@ class ChatMessage {
     final available = <ChatAttachment>[];
     final expired = <String>[];
     for (final item in attachments) {
+      if (onlyAttachment != null && !identical(item, onlyAttachment)) continue;
       if (item.expiredAt(now)) {
         expired.add(item.name);
       } else {
@@ -211,7 +232,10 @@ class QuestionAnswer {
       'molecules': [for (final molecule in molecules) molecule.toJson()],
   };
 
-  static QuestionAnswer? parse(Object? value) {
+  static QuestionAnswer? parse(
+    Object? value, {
+    void Function(String)? onInvalidRoute,
+  }) {
     if (value is! Map || value['label'] is! String) return null;
     final label = (value['label'] as String).trim();
     final rawText = value['markdown'];
@@ -219,8 +243,11 @@ class QuestionAnswer {
     final rawNote = value['route_note'];
     final structureNote = _nonemptyString(value['structure_note']);
     final note = structureNote ?? (rawNote is String ? rawNote.trim() : '');
-    final route = SynthesisRoute.parse(value['route']);
     final synthesis = value['synthesis'] == true || value['route'] is Map;
+    final route = SynthesisRoute.parse(
+      value['route'],
+      onInvalid: synthesis && note.isEmpty ? onInvalidRoute : null,
+    );
     final materialClause = WorksheetCorrection.readDescription(
       value['material_clause'],
     );
@@ -291,6 +318,8 @@ typedef _AttachmentQuestion = ({
   String? targetName,
   String? startConfiguration,
   String? targetConfiguration,
+  bool startUnclear,
+  bool targetUnclear,
 });
 
 String? _nonemptyString(Object? value) =>
@@ -302,6 +331,103 @@ String? _configuration(Object? value) => switch (value) {
 };
 
 typedef IdentifyMolecules = Future<List<String?>> Function(List<String> smiles);
+
+typedef WorksheetAttachmentMatch = ({
+  int sourceIndex,
+  int attachmentIndex,
+  ChatAttachment attachment,
+});
+
+final _worksheetFileName = RegExp(
+  r'[^/\s\\:：，。！？；、,!?;「」“”"（）()]+'
+  r'\.(?:jpe?g|png|webp|hei[cf]|bmp|gif|pdf|docx?|pptx?|xlsx?|txt|md|csv|json)(?![a-z0-9])',
+  caseSensitive: false,
+);
+final _beforeWorksheetFileName = RegExp(
+  r'(?:^|[\s「“"‘\x27（）(，,。；;：:、/]|原图|题图|附图|图片|附件|文件|上传的|'
+  r'讲解|解答|解释|复核|检查|查看|处理|一下|完成|分析|使用|基于|针对|关于|重算|重新计算|看|用|按|做|在)$',
+);
+final _quotedWorksheetFileName = RegExp(
+  r'[「“"‘\x27]([^」”"’\x27\n]+)[」”"’\x27]',
+);
+
+List<WorksheetAttachmentMatch> _namedWorksheetAttachments(
+  List<ChatMessage> messages,
+  String query,
+  DateTime now,
+) {
+  final text = query.toLowerCase();
+  final quoted = _quotedWorksheetFileName.allMatches(text).toList();
+  final matches = <(int, int, WorksheetAttachmentMatch)>[];
+  for (final (sourceIndex, message) in messages.indexed) {
+    if (message.role != ChatRole.user ||
+        message.legacyStructureReading ||
+        message.worksheetSourceIndex != null ||
+        sourceIndex == messages.length - 1) {
+      continue;
+    }
+    for (final (attachmentIndex, attachment) in message.attachments.indexed) {
+      final name = attachment.name.toLowerCase();
+      if (name.isEmpty) continue;
+      final pattern = RegExp('${RegExp.escape(name)}(?![a-z0-9_.-])');
+      for (final mention in pattern.allMatches(text)) {
+        if (quoted.any(
+          (span) =>
+              span.start < mention.start &&
+              span.end > mention.end &&
+              span[1]!.trim() != name,
+        )) {
+          continue;
+        }
+        if (!_beforeWorksheetFileName.hasMatch(
+          text.substring(0, mention.start),
+        )) {
+          continue;
+        }
+        matches.add((
+          mention.start,
+          mention.end,
+          (
+            sourceIndex: sourceIndex,
+            attachmentIndex: attachmentIndex,
+            attachment: attachment,
+          ),
+        ));
+      }
+    }
+  }
+  final unique = <(String, String), WorksheetAttachmentMatch>{};
+  for (final (start, end, candidate) in matches) {
+    if (matches.any(
+      (other) =>
+          other.$1 <= start &&
+          other.$2 >= end &&
+          (other.$1 < start || other.$2 > end),
+    )) {
+      continue;
+    }
+    final attachment = candidate.attachment;
+    final key = (
+      attachment.name.toLowerCase(),
+      attachment.sha256Digest ?? attachment.fileId,
+    );
+    final previous = unique[key]?.attachment;
+    if (previous == null ||
+        (previous.expiredAt(now) && !attachment.expiredAt(now))) {
+      unique[key] = candidate;
+    }
+  }
+  return unique.values.toList();
+}
+
+String _namedWorksheetScope(String query, String filename) => query.replaceAll(
+  RegExp(
+    '(?:(?:原图|题图|附图|图片|附件|文件)\\s*)?(?:[「“"‘\x27]\\s*)?'
+    '${RegExp.escape(filename)}(?:\\s*[」”"’\x27])?',
+    caseSensitive: false,
+  ),
+  '原图',
+);
 
 class ChatFailure implements Exception {
   const ChatFailure(this.message);
@@ -381,6 +507,7 @@ class DeepSeekClient {
     this.identifyMolecules,
     this.inspectStructure,
     this.checkRouteStructures,
+    this.checkRouteMolecules,
     this.alignAbsoluteStereo,
     this.onDiagnostic,
   }) : _createClient = createClient ?? http.Client.new;
@@ -389,6 +516,7 @@ class DeepSeekClient {
   final IdentifyMolecules? identifyMolecules;
   final InspectStructure? inspectStructure;
   final CheckRouteStructures? checkRouteStructures;
+  final CheckRouteMolecules? checkRouteMolecules;
   final AlignAbsoluteStereo? alignAbsoluteStereo;
   final void Function(String event)? onDiagnostic;
 
@@ -438,7 +566,7 @@ class DeepSeekClient {
   static const _structureInstructions = '''
 markdown 是中文解释，可用 Markdown 粗体、标题和列表。使用可直接阅读的化学符号，包括上下标、电荷和反应箭头。较长的反应式可单独放在语言标记为 chem 的 Markdown 围栏代码块中。正文精简，JSON 字符串中使用正确的转义，立体 SMILES 中的反斜线也需要转义。
 当用户要求画出、识别或比较分子结构、标注官能团、给出明确产物时，molecules 必须列出要画的分子，每项包含 name（中文名）和 smiles（标准异构 SMILES）。准确表示连接位置、电荷和已知立体化学。最多 6 项，结构不确定时不要编造。App 从 molecules 绘图，按用户要求标注官能团。markdown 用于解释。与路线图重复的分子可以省略。一条结构也必须放进数组。无需绘制分子时设为 []。
-当用户要求合成路线，或追问并修改之前的路线时，route 必须给出一条从起始物到目标产物的完整主路线，按转化顺序列出 1 到 10 个步骤。每步的中间体或产物就是下一步的底物。辅助底物和试剂写入 conditions。把纯化等没有结构变化的操作放在正文；若分离会从混合物中选定后续底物，可在路线中保留该步。给出准确的标准 SMILES，保留已知的电荷和立体化学。当某步是已知混合物时，在该节点给出 components 数组，每个成分单独提供 name 和 smiles，混合物自身的 smiles 为 null。未知成分的结构用 null。
+当用户要求合成路线，或追问并修改之前的路线时，route 必须给出一条从起始物到目标产物的完整主路线，按转化顺序列出 1 到 10 个步骤。每步的中间体或产物就是下一步的底物。每步用 reagents 表示试剂和辅助底物、conditions 表示温度溶剂等反应条件、workup 表示实际需要的后处理、selectivity 表示适用的区域或立体选择性、byproducts 表示相关副产物。无需填写的字段可省略。每条箭头只写一套自洽条件，替代方案及各自后处理放在正文。把纯化等没有结构变化的操作放在正文；若分离会从混合物中选定后续底物，可在路线中保留该步。给出准确的标准 SMILES，保留已知的电荷和立体化学。当某步是已知混合物时，在该节点给出 components 数组，每个成分单独提供 name 和 smiles，混合物自身的 smiles 为 null。未知成分的结构用 null。
 逐步核对中间体名称与 SMILES 的支链位置、原子价态和环连接。两条环内单键与一个 C=O 双键的键级合计为 4，环内羰基碳不能再连接额外支链，按名称标明的位置接入支链。
 逐条核对每个备选条件的直接产物与图示产物是否一致。若需要酸化、碱化或水解等后处理才能得到图示结构，在该备选条件内写明并与正文一致。例如 Tollens 氧化在碱性溶液得到羧酸盐，画游离羧酸时应注明后酸化。
 用 R–Mg–X 表示格氏试剂连接时，SMILES 使用由两条单键连接的中性 [Mg]，例如 CC[Mg]Br。若采用离子形式，要完整保留反离子和形式电荷。描述一、二、三、四级碳时，只数直接相连的碳原子。题设限制原料的碳数时，若使用超过此碳数的中间原料，要列出其从允许原料制得的具体路线，核对每步的碳来源。
@@ -487,6 +615,7 @@ $_inventoryFields
 按题干顺序列出所有明确指定的有机原料，填入 starting_materials 数组，每项含 name 和 smiles；名称不明仍保留该项，看不清的 smiles 用 null。只限定碳数的任意原料、试剂和催化剂不占位置。只有一种指定原料时也返回数组，并兼填 start_required 和 start_smiles。目标项可加 name。保留确定的结构，不猜立体构型。题图不清时 observation 写具体缺失信息。
 $_specifiedMaterialsRule
 若原图近手性中心明确印出了单个 R/S 字母，另记在 start_configuration 或相应 targets 项中的 configuration。没有清楚的印刷字母时用 null。
+如果图像确实缺失、模糊或裁切了决定该起始物结构的键、取代位置或已标注立体信息，填 start_structure_unclear: true。目标有同类问题时在对应 targets 项填 structure_unclear: true。完整可读或题图未指定立体化学时填 false。不要因未标注立体构型就将结构标为模糊。
 格式示例：{"questions":[{"label":"六、1","synthesis":true,"material_clause":"乙烯和不超过两碳的原料","material_constraint":"不超过两碳的原料","starting_materials":[{"name":"乙烯","smiles":"C=C"}],"start_required":true,"start_smiles":"C=C","target_count":2,"targets":[{"smiles":"CCO"},{"smiles":null}]}]}
 ''';
   static const _endpointEvidencePrompt =
@@ -650,11 +779,20 @@ $_specifiedMaterialsRule
   Future<Map<String, String>> _complexImageTargets(
     List<_AttachmentQuestion> questions,
   ) async {
-    if (inspectStructure == null) return {};
     final review = <String, String>{};
     for (final question in questions) {
+      if (!question.synthesis) continue;
+      final key = _questionKey(question.label);
+      if (question.startUnclear || question.targetUnclear) {
+        final endpoints = [
+          if (question.startUnclear) '题设原料',
+          if (question.targetUnclear) '目标产物',
+        ].join('和');
+        review[key] = '题图中的$endpoints有关键结构细节看不清。请对照原图确认后再重算本题。';
+        continue;
+      }
       final smiles = question.drawnTarget;
-      if (!question.synthesis || smiles == null) continue;
+      if (inspectStructure == null || smiles == null) continue;
       final (facts, _) = await _inspectCandidate(smiles);
       if (facts?.complexRings == true) {
         review[_questionKey(question.label)] = _complexTargetNote;
@@ -728,6 +866,7 @@ stereo_unclear 在看到楔键或构型标记但无法辨认时填 true；清晰
     required String apiKey,
     required ChatMessage original,
     required WorksheetCorrection correction,
+    WorksheetCandidates? sourceCandidates,
     ChatCancellation? cancellation,
   }) async {
     if (original.legacyStructureReading) {
@@ -767,6 +906,19 @@ stereo_unclear 在看到楔键或构型标记但无法辨认时填 true；清晰
         .map((item) => item.smiles)
         .nonNulls
         .toList();
+    final originalCandidates = sourceCandidates?.withoutMaterials(
+      correction.excludedMaterialCandidates,
+    );
+    if (confirmedMaterials.isNotEmpty &&
+        (originalCandidates?.materials.length ?? 0) >
+            confirmedMaterials.length) {
+      reviewCandidates = WorksheetCandidates(
+        materials: originalCandidates!.materials,
+        target: correction.target == null ? originalCandidates.target : null,
+        materialConstraint: originalCandidates.materialConstraint,
+      );
+      return pending('原题记录还有未确认的题设原料，请逐项核对。');
+    }
     final supplied = [...confirmedMaterials, ?correction.target];
     if (supplied.any(
       (smiles) => WorksheetCorrection.readSmiles(smiles) == null,
@@ -779,6 +931,7 @@ stereo_unclear 在看到楔键或构型标记但无法辨认时填 true；清晰
       if (known.length != supplied.length || known.any((id) => id == null)) {
         throw const ChatFailure('确认的结构未通过本机校验，请重新预览。');
       }
+      final confirmedTargetId = correction.target == null ? null : known.last;
       final originalContext = original.toRequestJson(now);
       var startingMaterials = confirmedMaterials;
       var target = correction.target;
@@ -869,7 +1022,10 @@ $_specifiedMaterialsRule
         }
       }
       if (target == null) return pending('请确认目标产物后重算。');
+      final endpointsConfirmed =
+          correction.materialsConfirmed && correction.target != null;
       var note = '未收到这道小题的完整路线。请重试。';
+      String? rejectedTarget;
       for (var attempt = 0; attempt < 2; attempt++) {
         final abort = Completer<void>();
         final response =
@@ -879,18 +1035,20 @@ $_specifiedMaterialsRule
                 apiKey,
                 '''$_baseTutor
 $_structureInstructions
-只返回一个 JSON 对象，顶层 question_count 为 1，answers 为单元素数组，元素含 label、synthesis（true）、source_start、source_target、route、markdown、route_note。
+只返回一个 JSON 对象，顶层 question_count 为 1，answers 为单元素数组，元素含 label、synthesis（true）、route、markdown、route_note。
 本轮只解用户指定的一道合成小题。label 取值为 ${jsonEncode(correction.label)}，沿用原题限制。
 用户确认的结构必须原样保留其分子身份，包括原子连接、同位素、电荷和绝对构型。
-按原图独立读取没有人工确认的端点，并返回 source_start、source_target。
+用户已确认的端点可直接用于重算。若已确认全部题设原料，route.start 仅包含这些结构。限碳范围内自选的原料应在实际使用的步骤中列出。若路线无法满足已确认的端点，说明路线的问题。
+${endpointsConfirmed ? '本题两端已经确认，以最后一条消息的已确认结构为固定端点。题图只用于读取题目限制，source_start、source_target 和 source_starting_materials 可省略。' : '''按原图独立读取没有人工确认的端点，并返回 source_start、source_target。
 逐项核对原题明确指定的原料，在 source_starting_materials 数组返回每项的 name 和 smiles，名称不明也保留位置。碳数范围内自选的原料及试剂不列入。若指定了多种原料，route.start 的 name 为「题设原料」，smiles 为 null，components 中逐项列出全部原料，即使某种原料在后续步骤才加入，仍列在题设清单中。若用户只确认了一部分指定原料，请返回 route_note，避免用单一原料替代全部。
-$_specifiedMaterialsRule
+$_specifiedMaterialsRule'''}
 有可行路线时 route 必须包含 start、steps，并把解释和适用条件写入 markdown，同时将 route_note 留空。
 仅当结构仍有疑问或找不到可行路线时，route 填 null，route_note 写具体原因。
 不同试剂方案分别写反应条件和必要后处理。
+路线的固定 JSON 格式：{"start":{"name":"真实起始物名称","smiles":"起始物SMILES"},"steps":[{"reaction":"本步反应名称","reagents":"试剂","conditions":"条件","product":{"name":"真实产物名称","smiles":"产物SMILES"}}]}。请将它作为 answers 中的 route 对象。start 和每个 product 都要带非空 name。单分子填写非空 smiles，多组分节点使用 components 列出各自的 name 和 smiles，外层 smiles 为 null。每步单独填写真实产物，按顺序放进 steps，不使用字符串、列表或整段反应式代替一个分子对象。
 逐步对照前一节点和本步产物核查碳骨架。单步烷基化只改变参与成键和离去的部位，必须保留所用烷基化试剂的其余骨架和羰基。若还需要去除羰基、改变连接或另行制备烷基化试剂，写全独立步骤并说明依据，无法给出可行转化时返回 route_note。
-可行输出示例 {"question_count":1,"answers":[{"label":${jsonEncode(correction.label)},"synthesis":true,"source_start":"C=C","source_target":"CCO","route":{"start":{"name":"乙烯","smiles":"C=C"},"steps":[{"reaction":"水合","conditions":"酸催化","product":{"name":"乙醇","smiles":"CCO"}}]},"markdown":"说明碳骨架与条件。","route_note":""}]}。
-${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点和各步结构。未通过的检查：$note'}''',
+先从目标反推最后一步需要的前体，再按顺序核对该前体及其他各步的碳骨架、羰基位置、键级和立体构型。酮式水解脱羧应保留底物原有的酮羰基。单纯还原醛或酮不改变碳骨架。若最后一步确能到达已确认目标，其 product.smiles 使用用户确认的目标 SMILES。若实际转化得不到目标，重新规划相应步骤，不能只替换路线的最后一个结构。目标未指定的构型不得补写。先输出核对过的 route 再写 markdown，两者使用同一反应顺序和产物。
+${attempt == 0 ? '' : '上次没有可展示的路线。未通过的检查：$note${rejectedTarget == null ? '' : '。上次路线实际给出的末端结构是 $rejectedTarget。请重新核算通往已确认目标的步骤。'}'}''',
                 [
                   originalContext,
                   {'role': 'user', 'content': correction.userMessage},
@@ -913,6 +1071,7 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
         final answer = response?.answers.singleOrNull;
         if (answer == null) {
           onDiagnostic?.call('repair_result missing_single_answer');
+          note = '模型未返回这道小题的完整路线。';
           continue;
         }
         if (_repairLabelKey(answer.label) !=
@@ -925,60 +1084,86 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
           null,
           answer,
         )?.withoutMaterials(correction.excludedMaterialCandidates);
-        reviewCandidates = detected ?? reviewCandidates;
-        if (answer.sourceMaterialClause != null &&
-            (detected?.materials.length ?? 0) > startingMaterials.length) {
-          note = '题干还指定了其他原料，请逐项确认后重算。';
-          continue;
+        if (reviewCandidates == null &&
+            detected != null &&
+            correction.target == null) {
+          reviewCandidates = WorksheetCandidates(target: detected.target);
         }
         if (answer.routeNote.isNotEmpty) {
           onDiagnostic?.call('repair_result needs_review');
-          note = answer.routeNote;
+          note = endpointsConfirmed ? '模型未给出满足已确认结构的可核验路线。' : answer.routeNote;
           continue;
         }
         final route = answer.route;
         final actualTarget =
             route?.steps.last.product.species.singleOrNull?.smiles;
         if (route == null || actualTarget == null) {
-          onDiagnostic?.call('repair_result missing_route_endpoints');
+          onDiagnostic?.call(
+            route == null
+                ? 'repair_result missing_route'
+                : 'repair_result missing_route_endpoints',
+          );
+          note = route == null
+              ? '模型未给出可解析的结构化路线。请按固定 JSON 格式填写起始物与反应步骤，每个产物对象必须包含名称和 SMILES。'
+              : '模型返回的路线缺少可校验的最后一步产物。';
           continue;
         }
-        final transcribedTarget = correction.target ?? answer.sourceTarget;
+        final transcribedTarget = answer.sourceTarget;
         final reportedStarts = WorksheetCandidates(
           materials: answer.sourceMaterials,
         ).withoutMaterials(correction.excludedMaterialCandidates).materials;
         final transcribedStart = answer.sourceMaterials.isEmpty
             ? answer.sourceStart
             : reportedStarts.singleOrNull?.smiles;
-        if (transcribedTarget == null ||
+        if ((confirmedTargetId == null && transcribedTarget == null) ||
             (confirmedMaterials.isEmpty && transcribedStart == null)) {
           note = '路线缺少对另一端点的核对结果。请确认该端点后重算。';
           continue;
         }
+        final routeMaterials = route.start.species
+            .map((item) => item.smiles)
+            .toList();
         final materialsMatch = await _sameMaterialGraphs([
           startingMaterials,
-          route.start.species.map((item) => item.smiles).toList(),
+          routeMaterials,
           if (confirmedMaterials.isEmpty) [transcribedStart],
         ]);
         if (!materialsMatch) {
-          note = confirmedMaterials.isEmpty
-              ? '两次读图的起始物未能核对。请确认起始物后重算。'
-              : '生成路线的起始物或原料清单与你确认的结构不同，路线暂待核对。';
+          onDiagnostic?.call('repair_result materials_mismatch');
+          note = switch (routeMaterials.length.compareTo(
+            confirmedMaterials.length,
+          )) {
+            _ when confirmedMaterials.isEmpty => '两次读图的起始物未能核对。请确认起始物后重算。',
+            1 => '重算路线的原料清单多于已确认的原料。自选原料应列在实际使用的步骤中。',
+            -1 => '重算路线的原料清单缺少已确认的原料。',
+            _ => '重算路线的起始物与已确认的结构不匹配，或未能解析。',
+          };
           continue;
         }
-        final ids = await identify([target, actualTarget, transcribedTarget]);
-        if (ids.length != 3 || ids.any((id) => id == null)) {
+        final endpointInputs = [
+          actualTarget,
+          if (confirmedTargetId == null) ...[target, transcribedTarget!],
+        ];
+        final ids = await identify(endpointInputs);
+        if (ids.length != endpointInputs.length || ids.contains(null)) {
+          onDiagnostic?.call('repair_result unparseable_endpoint');
           note = '路线端点未通过本机结构校验。';
           continue;
         }
-        if (ids[0] != ids[1] || ids[0] != ids[2]) {
-          note = correction.target == null
-              ? '两次读图的目标产物未能核对。请确认目标产物后重算。'
-              : '生成路线的终点和你确认的目标结构不同，路线暂待核对。';
+        if (confirmedTargetId == null) {
+          if (ids[0] != ids[1] || ids[0] != ids[2]) {
+            onDiagnostic?.call('repair_result target_transcription_mismatch');
+            note = '两次读图的目标产物未能核对。请确认目标产物后重算。';
+            continue;
+          }
+        } else if (ids[0] != confirmedTargetId) {
+          rejectedTarget = WorksheetCorrection.readSmiles(actualTarget);
+          note = await _describeTargetMismatch(target, actualTarget);
           continue;
         }
         final stepIssue = await _checkRouteSteps(route);
         if (stepIssue != null) {
+          onDiagnostic?.call('repair_result step_mismatch');
           note = stepIssue;
           continue;
         }
@@ -994,6 +1179,7 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
                 item.smiles,
               ),
         ];
+        onDiagnostic?.call('repair_result accepted');
         return ChatMessage(
           ChatRole.assistant,
           '',
@@ -1012,10 +1198,8 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
                   ...route.steps.take(route.steps.length - 1),
                   correction.target == null
                       ? last
-                      : SynthesisStep(
-                          last.reaction,
-                          last.conditions,
-                          MoleculeStructure(
+                      : last.copyWith(
+                          product: MoleculeStructure(
                             correction.targetDescription ?? '已确认的目标产物',
                             correction.target,
                           ),
@@ -1037,13 +1221,47 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
     }
   }
 
+  Future<String> _describeTargetMismatch(
+    String confirmed,
+    String actual,
+  ) async {
+    bool? sameGraph;
+    try {
+      final verdict = await checkRouteStructures?.call([
+        ('same_graph_without_stereo', confirmed, actual),
+      ]);
+      sameGraph = verdict?.singleOrNull;
+    } on ChatCancelled {
+      rethrow;
+    } catch (_) {
+      onDiagnostic?.call('repair_target_comparison unavailable');
+    }
+    final kind = switch (sameGraph) {
+      true => 'stereo',
+      false => 'graph',
+      null => 'unclassified',
+    };
+    onDiagnostic?.call('repair_result target_mismatch kind=$kind');
+    return switch (sameGraph) {
+      true => '最后一步产物的立体构型与已确认目标不一致。应保留明确指定的构型，未指定的位置不补写构型。',
+      false => '最后一步产物的分子结构与已确认目标不一致。请检查碳骨架、键级、官能团、同位素和电荷。',
+      null => '生成路线的最后一步产物与已确认目标不一致。',
+    };
+  }
+
   Future<ChatMessage> answer({
     required String apiKey,
     required List<ChatMessage> messages,
+    DeepSeekAnswerMode mode = DeepSeekAnswerMode.standard,
     bool stream = false,
     void Function(String markdown)? onProgress,
     List<AttachmentView> imageViews = const [],
     String? reviewLabel,
+    Future<WorksheetAttachmentMatch?> Function(
+      List<WorksheetAttachmentMatch> matches,
+    )?
+    chooseWorksheetAttachment,
+    void Function(WorksheetAttachmentMatch match)? onWorksheetAttachment,
     ChatCancellation? cancellation,
   }) async {
     if (messages.lastOrNull?.legacyStructureReading == true) {
@@ -1052,48 +1270,108 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
     final eligible = messages
         .where((message) => !message.legacyStructureReading)
         .toList();
-    final conversation = eligible.length > 9
-        ? eligible.sublist(eligible.length - 9)
-        : eligible;
-    final client = _openClient(cancellation);
-    final elapsed = Stopwatch()..start();
+    final latest = eligible.lastOrNull;
+    final namedMatches = latest != null && latest.attachments.isEmpty
+        ? _namedWorksheetAttachments(messages, latest.text, DateTime.now())
+        : const <WorksheetAttachmentMatch>[];
+    WorksheetAttachmentMatch? namedMatch;
+    if (namedMatches.length == 1) {
+      namedMatch = namedMatches.single;
+    } else if (namedMatches.isNotEmpty) {
+      final choose = chooseWorksheetAttachment;
+      if (choose == null) {
+        throw const ChatFailure('有多份附件符合这个文件名，请选择本次要使用的原题附件。');
+      }
+      final selection = choose(List.unmodifiable(namedMatches));
+      namedMatch = await (cancellation?.wait(selection) ?? selection);
+      cancellation?.check();
+      if (namedMatch == null) throw const ChatCancelled();
+      if (!namedMatches.contains(namedMatch)) {
+        throw const ChatFailure('无法定位选中的原题附件，请重新发送。');
+      }
+    } else if (latest != null &&
+        latest.attachments.isEmpty &&
+        _worksheetFileName.hasMatch(latest.text) &&
+        (latest.referencesWorksheet ||
+            RegExp(
+              r'\.(?:[a-z0-9]+)[」”"]?\s*(?:里|中)?(?:的\s*)?第',
+              caseSensitive: false,
+            ).hasMatch(latest.text))) {
+      throw const ChatFailure('找不到你指定的原题附件，请检查文件名或重新上传。');
+    }
     final now = DateTime.now();
     final latestHasAttachments =
-        conversation.lastOrNull?.attachments.any(
-          (item) => !item.expiredAt(now),
-        ) ??
-        false;
-    final previousImageIndex =
-        !latestHasAttachments &&
-            conversation.lastOrNull?.referencesWorksheet == true
-        ? conversation.lastIndexWhere(
-            (message) => message.attachments.isNotEmpty,
-          )
+        latest?.attachments.any((item) => !item.expiredAt(now)) ?? false;
+    final previousAttachment = namedMatch != null
+        ? -1
+        : !latestHasAttachments && latest?.referencesWorksheet == true
+        ? eligible.lastIndexWhere((message) => message.attachments.isNotEmpty)
         : -1;
-    final attachmentIndex = latestHasAttachments
+    final recentStart = eligible.length > 9 ? eligible.length - 9 : 0;
+    final retainEarlierAttachment =
+        previousAttachment >= 0 && previousAttachment < recentStart;
+    final conversation = namedMatch != null
+        ? [messages[namedMatch.sourceIndex], latest!]
+        : [
+            if (retainEarlierAttachment) eligible[previousAttachment],
+            ...eligible.skip(recentStart),
+          ];
+    final attachmentIndex = namedMatch != null
+        ? 0
+        : latestHasAttachments
         ? conversation.length - 1
-        : previousImageIndex;
+        : retainEarlierAttachment
+        ? 0
+        : previousAttachment < 0
+        ? -1
+        : previousAttachment - recentStart;
+    final selectedFile = namedMatch?.attachment;
+    final selectedFiles = selectedFile != null
+        ? [selectedFile]
+        : attachmentIndex >= 0
+        ? conversation[attachmentIndex].attachments
+        : const <ChatAttachment>[];
     final withAttachments =
         attachmentIndex >= 0 &&
-        conversation[attachmentIndex].attachments.any(
-          (item) => !item.expiredAt(now),
-        );
+        selectedFiles.any((item) => !item.expiredAt(now));
+    if (attachmentIndex >= 0 && !withAttachments) {
+      throw const ChatFailure('这次追问引用的附件已过期，请重新上传原附件。');
+    }
+    if (namedMatch != null) onWorksheetAttachment?.call(namedMatch);
+    final textEndpoints = withAttachments || latest == null
+        ? const <TextRouteEndpoints>[]
+        : readTextRouteEndpoints(latest.text);
+    final textTargets = textEndpoints
+        .where((endpoint) => endpoint.targetLabel != null)
+        .toList();
+    if (textTargets.isNotEmpty &&
+        textTargets.every((endpoint) => endpoint.targetUnresolved)) {
+      return const ChatMessage(
+        ChatRole.assistant,
+        _unresolvedTextTarget,
+        routeReviewPending: true,
+      );
+    }
+    final answerMode = withAttachments ? DeepSeekAnswerMode.standard : mode;
+    final elapsed = Stopwatch()..start();
+    final client = _openClient(cancellation);
     final timeout = withAttachments
         ? _attachmentRequestTimeout
-        : _requestTimeout;
+        : answerMode == DeepSeekAnswerMode.standard
+        ? _requestTimeout
+        : const Duration(minutes: 3);
     final context = [
       for (final (index, message) in conversation.indexed)
         message.toRequestJson(
           now,
           includeAttachments:
               index == attachmentIndex || index == conversation.length - 1,
+          onlyAttachment: index == attachmentIndex ? selectedFile : null,
         ),
     ];
-    final verifyImage =
-        attachmentIndex >= 0 &&
-        conversation[attachmentIndex].attachments.any(
-          (item) => item.isImage && !item.expiredAt(now),
-        );
+    final verifyImage = selectedFiles.any(
+      (item) => item.isImage && !item.expiredAt(now),
+    );
     final details = imageViews.where(isWorksheetDetail).toList();
     final retrySource =
         verifyImage && latestHasAttachments && details.isNotEmpty
@@ -1107,7 +1385,7 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
     }
     final scanMessage = latestHasAttachments
         ? context.last
-        : verifyImage
+        : withAttachments
         ? <String, Object>{
             'role': 'user',
             'content': [
@@ -1122,7 +1400,14 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
     try {
       final reviewKey = reviewLabel == null ? null : _reviewKey(reviewLabel);
       final scope = scanMessage != null && reviewKey == null
-          ? WorksheetScope.parse(conversation.last.text)
+          ? WorksheetScope.parse(
+              selectedFile == null
+                  ? conversation.last.text
+                  : _namedWorksheetScope(
+                      conversation.last.text,
+                      selectedFile.name,
+                    ),
+            )
           : null;
       var questions = scanMessage != null
           ? await _scanQuestions(
@@ -1239,16 +1524,20 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
           }
           throw TimeoutException('Chat timeout');
         }
-        final structured = withAttachments || attempt == 0;
+        final structured =
+            withAttachments || textEndpoints.isNotEmpty || attempt == 0;
         final recoverFormat = withAttachments && previousUnusable;
         final useJsonMode = verifyImage
             ? recoverFormat
             : structured && !recoverFormat;
         final streamReply =
             !verifyImage && !recoverFormat && (stream || onProgress != null);
-        final prompt = withAttachments
+        final basePrompt = withAttachments
             ? _attachmentTutor
             : (structured ? _tutor : _markdownTutor);
+        final prompt = textTargets.length > 1
+            ? '$basePrompt\n按题目顺序逐个返回合成目标，answers 中的 label 使用「目标 1」「目标 2」等编号。每个编号各占一项，无法求解也保留该编号。'
+            : basePrompt;
         final scopedRetry =
             verifyImage &&
             attempt == 1 &&
@@ -1296,7 +1585,14 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
           ],
           stream: streamReply,
           structured: useJsonMode,
-          maxTokens: withAttachments ? 12000 : (structured ? 5000 : 2000),
+          maxTokens: withAttachments
+              ? 12000
+              : structured && answerMode != DeepSeekAnswerMode.standard
+              ? 16000
+              : structured
+              ? 5000
+              : 2000,
+          mode: attempt == 0 ? answerMode : DeepSeekAnswerMode.standard,
           abortTrigger: abort.future,
         );
         final stage = attempt == 0 ? 'answer' : 'answer_retry';
@@ -1313,7 +1609,7 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
             request,
             stage: stage,
             withAttachments: withAttachments,
-            onProgress: onProgress,
+            onProgress: textEndpoints.isEmpty ? onProgress : null,
           ).timeout(budget);
         } on TimeoutException {
           abort.complete();
@@ -1338,7 +1634,14 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
         }
         previousUnusable = message == null;
         if (message != null) {
-          if (!withAttachments) return message;
+          if (!withAttachments) {
+            return textTargets.length > 1
+                ? await _checkTextTargetBatch(message, textTargets)
+                : await _checkTextRoutes(
+                    message,
+                    textTargets.isEmpty ? textEndpoints : textTargets,
+                  );
+          }
           if (reviewKey == null &&
               scope == null &&
               manualReview.isEmpty &&
@@ -1356,6 +1659,19 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
             }
             final labelMatch = questionsByKey[_questionKey(raw.label)];
             final idMatch = questionsById[raw.questionId];
+            final canVerifyAlias =
+                labelMatch == null &&
+                verifyImage &&
+                idMatch?.synthesis == true &&
+                raw.hasDrawableRoute;
+            if (raw.questionId != null &&
+                questionsById.isNotEmpty &&
+                (idMatch == null ||
+                    (idMatch != labelMatch && !canVerifyAlias))) {
+              onDiagnostic?.call('answer label_id_conflict');
+              summary = '';
+              continue;
+            }
             if ((scope != null || manualReview.isNotEmpty) &&
                 (labelMatch == null ||
                     (raw.questionId != null && idMatch != labelMatch))) {
@@ -1564,6 +1880,7 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
   }) async {
     final elapsed = Stopwatch()..start();
     final report = _reportStage(stage);
+    report?.call('started');
     try {
       final response = await client.send(request);
       report?.call('http=${response.statusCode}');
@@ -1617,7 +1934,7 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
 
   static SynthesisRoute _completeKetalWorkup(SynthesisRoute route) {
     final step = route.steps.single;
-    final conditions = step.conditions;
+    final conditions = step.workup.isNotEmpty ? step.workup : step.conditions;
     final neutralization = conditions.indexOf('中和');
     final wash = _brineWash.firstMatch(conditions);
     if (neutralization < 0 ||
@@ -1634,7 +1951,9 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
       '，用有机溶剂萃取，再用${wash.group(1)}有机相',
     );
     return SynthesisRoute(route.start, [
-      SynthesisStep(step.reaction, revised, step.product),
+      step.workup.isEmpty
+          ? step.copyWith(conditions: revised)
+          : step.copyWith(workup: revised),
     ]);
   }
 
@@ -1653,7 +1972,7 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
       final start = route?.start.species.singleOrNull?.smiles;
       final target = step?.product.species.singleOrNull?.smiles;
       if (step == null || start == null || target == null) continue;
-      final reaction = '${step.reaction} ${step.conditions}';
+      final reaction = '${step.reaction} ${step.reagents} ${step.conditions}';
       if (!_hydrolysis.hasMatch(reaction) || !_acidReagent.hasMatch(reaction)) {
         continue;
       }
@@ -1730,6 +2049,7 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
     required bool stream,
     required bool structured,
     required int maxTokens,
+    DeepSeekAnswerMode mode = DeepSeekAnswerMode.standard,
     Future<void>? abortTrigger,
   }) => http.AbortableRequest('POST', _endpoint, abortTrigger: abortTrigger)
     ..headers.addAll({
@@ -1737,8 +2057,11 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
       'Content-Type': 'application/json',
     })
     ..body = jsonEncode({
-      'model': modelName,
-      'thinking': {'type': 'disabled'},
+      'model': mode.model,
+      'thinking': {
+        'type': mode == DeepSeekAnswerMode.standard ? 'disabled' : 'enabled',
+      },
+      if (mode != DeepSeekAnswerMode.standard) 'reasoning_effort': 'high',
       'stream': stream,
       'max_tokens': maxTokens,
       'response_format': {'type': structured ? 'json_object' : 'text'},
@@ -1891,6 +2214,8 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
             targetConfiguration: target is Map
                 ? _configuration(target['configuration'])
                 : null,
+            startUnclear: item['start_structure_unclear'] == true,
+            targetUnclear: target is Map && target['structure_unclear'] == true,
           ),
         );
       }
@@ -1898,11 +2223,12 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
     return questions.values.toList();
   }
 
-  static String _questionKey(String label) =>
-      label.replaceAll(RegExp(r'\s+'), '');
+  static String _questionKey(String label) => label
+      .replaceAll(RegExp(r'\s+'), '')
+      .replaceAll('（', '(')
+      .replaceAll('）', ')');
 
-  static String _reviewKey(String label) =>
-      _questionKey(label).replaceAll('（', '(').replaceAll('）', ')');
+  static String _reviewKey(String label) => _questionKey(label);
 
   static String _repairLabelKey(String label) => _reviewKey(label)
       .replaceFirstMapped(RegExp(r'^第(\d+)(?:小)?题'), (match) => match[1]!)
@@ -2020,6 +2346,8 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
           startConfiguration: startConfiguration ?? original.startConfiguration,
           targetConfiguration:
               targetConfiguration ?? original.targetConfiguration,
+          startUnclear: original.startUnclear,
+          targetUnclear: original.targetUnclear,
         );
       }
     }
@@ -2127,11 +2455,7 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
         } else {
           intermediateChanged = true;
           steps.add(
-            SynthesisStep(
-              step.reaction,
-              step.conditions,
-              MoleculeStructure(product.name, aligned),
-            ),
+            step.copyWith(product: MoleculeStructure(product.name, aligned)),
           );
         }
       }
@@ -2159,13 +2483,15 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
           targetName: question.targetName,
           startConfiguration: question.startConfiguration,
           targetConfiguration: question.targetConfiguration,
+          startUnclear: question.startUnclear,
+          targetUnclear: question.targetUnclear,
         ),
         answer: QuestionAnswer(
           answer.label,
           answer.text,
           route: SynthesisRoute(start.molecule, [
             ...steps,
-            SynthesisStep(last.reaction, last.conditions, target.molecule),
+            last.copyWith(product: target.molecule),
           ]),
           molecules: answer.molecules,
           synthesis: answer.synthesis,
@@ -2588,27 +2914,385 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
   static final _combinedDecarboxylation = RegExp(
     r'烷基化|脱羰|去羰|重排|还原|氧化|环化|缩合|脱水|消除',
   );
+  static final _decarboxylation = RegExp(
+    r'脱羧|decarboxyl',
+    caseSensitive: false,
+  );
+  static final _ketonicHydrolysis = RegExp(r'酮式\s*水解');
+  static final _carbonylToAlcohol = RegExp(
+    r'还原(?:为|成|得到|生成)\s*(?:相应的?)?(?:伯|仲|一级|二级)?醇',
+  );
+  static final _grignardAddition = RegExp(r'格氏|Grignard', caseSensitive: false);
+  static final _methylGrignard = RegExp(
+    r'(?:CH[₃3]|Me)\s*Mg(?:Br|Cl|I)|甲基(?:格氏|溴化镁|氯化镁|碘化镁)|methylmagnesium',
+    caseSensitive: false,
+  );
+  static final _combinedCarbonyl = RegExp(
+    r'脱氧|氢解|重排|缩合|环化|一锅|随后(?:再)?(?:氧化|还原|加成)|再(?:经|进行)(?:氧化|还原|加成)',
+  );
+  static final _deoxygenatingReduction = RegExp(
+    r'Wolff\s*[-–— ]\s*Kishner|黄鸣龙|沃尔夫|基施纳|Clemmensen|克莱门森|克莱孟森|\bNH[₂2]NH[₂2]\b|肼',
+    caseSensitive: false,
+  );
+  static final _lindlar = RegExp(r'\bLindlar\b|林德拉|林德勒', caseSensitive: false);
+  static final _dissolvingMetal = RegExp(
+    r'溶解金属|金属钠.{0,12}液氨|\bNa\s*[/／]\s*(?:液氨|NH[₃3])|dissolving.metal',
+    caseSensitive: false,
+  );
+  static final _borohydride = RegExp(r'NaBH[₄4]|硼氢化钠', caseSensitive: false);
+  static final _aluminumHydride = RegExp(
+    r'LiAlH[₄4]|氢化铝锂|四氢铝锂',
+    caseSensitive: false,
+  );
+  static final _alternative = RegExp(r'或|\bor\b|[/／]', caseSensitive: false);
+
+  static final _textTargetOrdinal = RegExp(
+    r'^(?:目标(?:产物)?\s*|第\s*)?([0-9０-９一二三四五六七八九十百零〇两]+)'
+    r'(?:\s*(?:[、.．)）:：·（(]|$)|\s+)',
+  );
+  static final _textTargetLabelPrefix = RegExp(
+    r'^(?:目标(?:产物)?[\s:：·]*|(?:合成|制备)\s*)',
+  );
+
+  Future<ChatMessage> _checkTextTargetBatch(
+    ChatMessage message,
+    List<TextRouteEndpoints> targets,
+  ) async {
+    final slots = List.generate(targets.length, (_) => <QuestionAnswer>[]);
+    final unnumbered = <QuestionAnswer>[];
+    final otherAnswers = <QuestionAnswer>[];
+    var incomplete = message.batchIncomplete;
+    for (final answer in message.answers) {
+      final marker = _textTargetOrdinal.firstMatch(answer.label);
+      final caption = normalizeCompoundName(
+        (marker == null ? answer.label : answer.label.substring(marker.end))
+            .replaceFirst(_textTargetLabelPrefix, ''),
+      );
+      final named = [
+        for (final (index, target) in targets.indexed)
+          if (normalizeCompoundName(target.targetLabel!) == caption) index,
+      ].singleOrNull;
+      if (!answer.synthesis &&
+          answer.route == null &&
+          named == null &&
+          !answer.label.startsWith('目标')) {
+        otherAnswers.add(answer);
+        continue;
+      }
+      final index = marker == null
+          ? named
+          : WorksheetScope.readOrdinal(marker[1]!) - 1;
+      if (index == null) {
+        unnumbered.add(answer);
+      } else if (index < 0 ||
+          index >= targets.length ||
+          (named != null && named != index)) {
+        incomplete = true;
+      } else {
+        slots[index].add(answer);
+      }
+    }
+    if (message.route case final route?
+        when unnumbered.isEmpty && slots.every((slot) => slot.isEmpty)) {
+      // A single top-level route can account for at most one requested target.
+      unnumbered.add(QuestionAnswer('', '', route: route, synthesis: true));
+    }
+    for (final candidate in unnumbered) {
+      final route = candidate.route;
+      if (route == null) continue;
+      var matched = false;
+      for (final (index, target) in targets.indexed) {
+        if (slots[index].isEmpty &&
+            await _checkTextRouteEndpoints(route, [
+                  target,
+                ], reportMismatch: false) ==
+                null) {
+          slots[index].add(candidate);
+          matched = true;
+          break;
+        }
+      }
+      incomplete |= !matched;
+    }
+
+    final answers = <QuestionAnswer>[];
+    for (final (index, target) in targets.indexed) {
+      final label = '目标 ${index + 1} · ${target.targetLabel}';
+      QuestionAnswer? verified;
+      String? failure;
+      for (final candidate in slots[index]) {
+        final issue =
+            await _checkRouteSteps(candidate.route) ??
+            await _checkTextRouteEndpoints(candidate.route, [target]);
+        if (issue == null && candidate.route != null) {
+          verified = candidate.withLabel(label);
+          break;
+        }
+        failure ??= issue;
+      }
+      if (verified != null) {
+        answers.add(verified);
+      } else {
+        incomplete = true;
+        answers.add(
+          QuestionAnswer(
+            label,
+            '',
+            synthesis: true,
+            routeNote:
+                failure ??
+                (target.targetUnresolved
+                    ? _unresolvedTextTarget
+                    : '未生成该目标的独立合成路线，请重新发送原题。'),
+          ),
+        );
+      }
+    }
+    return ChatMessage(
+      message.role,
+      '',
+      answers: [...answers, ...otherAnswers],
+      batchIncomplete: incomplete,
+    );
+  }
+
+  Future<ChatMessage> _checkTextRoutes(
+    ChatMessage message,
+    List<TextRouteEndpoints> endpoints,
+  ) async {
+    Future<String?> check(SynthesisRoute? route) async =>
+        await _checkRouteSteps(route) ??
+        await _checkTextRouteEndpoints(route, endpoints);
+
+    final routeIssue =
+        message.route == null &&
+            message.answers.any(
+              (answer) => answer.synthesis || answer.route != null,
+            )
+        ? null
+        : await check(message.route);
+    final answers = <QuestionAnswer>[];
+    var changed = routeIssue != null;
+    for (final answer in message.answers) {
+      final issue = answer.route == null && !answer.synthesis
+          ? null
+          : await check(answer.route);
+      if (issue == null) {
+        answers.add(answer);
+      } else {
+        changed = true;
+        answers.add(
+          QuestionAnswer(answer.label, '', synthesis: true, routeNote: issue),
+        );
+      }
+    }
+    if (!changed) return message;
+    return ChatMessage(
+      message.role,
+      routeIssue ?? '',
+      route: routeIssue == null ? message.route : null,
+      routeReviewPending: routeIssue != null || message.routeReviewPending,
+      molecules: routeIssue == null ? message.molecules : const [],
+      answers: answers,
+      batchIncomplete: message.batchIncomplete,
+    );
+  }
+
+  Future<String?> _checkTextRouteEndpoints(
+    SynthesisRoute? route,
+    List<TextRouteEndpoints> expected, {
+    bool reportMismatch = true,
+  }) async {
+    if (expected.isEmpty) return null;
+    if (expected.every((endpoint) => endpoint.targetUnresolved)) {
+      return _unresolvedTextTarget;
+    }
+    const unavailable = '暂时无法核验生成路线的起止结构，请重新发送原题。';
+    if (route == null) {
+      return expected.any((endpoint) => endpoint.target != null)
+          ? '未生成可核验起止结构的合成路线，请重新发送原题。'
+          : null;
+    }
+    final identify = identifyMolecules;
+    if (identify == null) return unavailable;
+    final starts = route.start.species.map((item) => item.smiles).toList();
+    final products = route.steps.last.product.species
+        .map((item) => item.smiles)
+        .toList();
+    final inputs = {
+      ...starts.nonNulls,
+      ...products.nonNulls,
+      for (final endpoint in expected) ...endpoint.starts,
+      for (final endpoint in expected) ?endpoint.target,
+    }.toList();
+    final List<String?> ids;
+    try {
+      ids = await identify(inputs);
+    } on ChatCancelled {
+      rethrow;
+    } catch (_) {
+      onDiagnostic?.call('text_route_endpoints unavailable');
+      return unavailable;
+    }
+    if (ids.length != inputs.length || ids.contains(null)) return unavailable;
+    final identity = Map<String, String?>.fromIterables(inputs, ids);
+    final actualStarts =
+        starts.map((smiles) => identity[smiles]).nonNulls.toList()..sort();
+    var matchingStart = false;
+    for (final endpoint in expected) {
+      if (endpoint.targetUnresolved) continue;
+      final requiredStarts =
+          endpoint.starts.map((smiles) => identity[smiles]!).toList()..sort();
+      final startsMatch =
+          requiredStarts.isEmpty ||
+          (starts.length == requiredStarts.length &&
+              actualStarts.length == requiredStarts.length &&
+              actualStarts.indexed.every(
+                (entry) => entry.$2 == requiredStarts[entry.$1],
+              ));
+      matchingStart |= startsMatch;
+      if (startsMatch &&
+          (endpoint.target == null ||
+              (products.length == 1 &&
+                  products.single != null &&
+                  identity[products.single] == identity[endpoint.target]))) {
+        return null;
+      }
+    }
+    if (expected.any((endpoint) => endpoint.targetUnresolved)) {
+      return _unresolvedTextTarget;
+    }
+    if (reportMismatch) {
+      onDiagnostic?.call(
+        matchingStart
+            ? 'text_route_endpoints target_mismatch'
+            : 'text_route_endpoints start_mismatch',
+      );
+    }
+    return matchingStart
+        ? '生成路线的终点与题目指定的目标结构不一致，请重新发送原题。'
+        : '生成路线的起始物与题目指定的原料不一致，请重新发送原题。';
+  }
+
+  static const _unresolvedTextTarget =
+      '本机暂时无法从这个目标名称确定分子结构。请附上目标产物的 SMILES，以便核验合成路线。';
+
+  Future<String?> _checkRouteMoleculeGraphs(SynthesisRoute route) async {
+    final check = checkRouteMolecules;
+    if (check == null) return null;
+    final species = [
+      for (final (stage, structure) in route.structures.indexed)
+        for (final (part, molecule) in structure.species.indexed)
+          (stage, part, structure.species.length, molecule),
+    ];
+    const unavailable = '本机暂时无法校验路线结构，请稍后重试。';
+    final List<RouteMoleculeIssue?> issues;
+    try {
+      issues = await check([for (final entry in species) entry.$4.smiles]);
+    } on ChatCancelled {
+      rethrow;
+    } catch (_) {
+      onDiagnostic?.call('route_molecules unavailable');
+      return unavailable;
+    }
+    if (issues.length != species.length) return unavailable;
+    final failed = issues.indexWhere((issue) => issue != null);
+    onDiagnostic?.call(
+      'route_molecules checked=${species.length} invalid=${issues.nonNulls.length}',
+    );
+    String location(int index) {
+      final (stage, part, count, _) = species[index];
+      final node = stage == 0 ? '路线起始物' : '第 $stage 步产物';
+      return count > 1 ? '$node的第 ${part + 1} 个组分' : node;
+    }
+
+    if (failed != -1) {
+      return '${location(failed)}${issues[failed]!.label}，路线暂待核对。';
+    }
+    final identify = identifyMolecules;
+    if (identify == null) return null;
+    final named = [
+      for (final (index, entry) in species.indexed)
+        if (entry.$4.smiles case final smiles?)
+          if (knownCompounds[normalizeCompoundName(entry.$4.name)]
+              case final expected?)
+            (index, expected, smiles),
+    ];
+    if (named.isEmpty) return null;
+    final List<String?> ids;
+    try {
+      ids = await identify([
+        for (final (_, expected, smiles) in named) ...[expected, smiles],
+      ]);
+    } on ChatCancelled {
+      rethrow;
+    } catch (_) {
+      return unavailable;
+    }
+    if (ids.length != named.length * 2 || ids.contains(null)) {
+      return unavailable;
+    }
+    for (final (index, (speciesIndex, _, _)) in named.indexed) {
+      if (ids[index * 2] != ids[index * 2 + 1]) {
+        return '${location(speciesIndex)}的名称与结构不一致，路线暂待核对。';
+      }
+    }
+    return null;
+  }
 
   Future<String?> _checkRouteSteps(SynthesisRoute? route) async {
+    if (route == null) return null;
+    final issue = await _checkRouteMoleculeGraphs(route);
+    if (issue != null) return issue;
     final check = checkRouteStructures;
-    if (check == null || route == null) return null;
     final stages = route.structures;
     final pairs = <(int, String, String, String)>[];
     for (final (index, step) in route.steps.indexed) {
+      if (_borohydride.hasMatch(step.reagents) &&
+          _aluminumHydride.hasMatch(step.reagents) &&
+          _alternative.hasMatch(step.reagents)) {
+        return '第 ${index + 1} 步在同一条箭头列出了两种氢化物方案。请分别核对各自的试剂、条件和后处理。';
+      }
       final source = stages[index].species.singleOrNull?.smiles;
       final target = step.product.species.singleOrNull?.smiles;
-      if (source == null || target == null) continue;
-      final combined = '${step.reaction} ${step.conditions}';
-      if (_alkylation.hasMatch(step.reaction) &&
+      if (check == null || source == null || target == null) continue;
+      final reagents = '${step.reagents} ${step.conditions}';
+      final combined = '${step.reaction} $reagents';
+      if (step.reaction.contains('烯胺') &&
+          reagents.contains('吡咯烷') &&
+          step.product.name == '1-吡咯烷基环戊烯') {
+        pairs.add((index + 1, 'cyclopentanone_enamine', source, target));
+      } else if (_lindlar.hasMatch(combined) &&
+          !_dissolvingMetal.hasMatch(combined)) {
+        pairs.add((index + 1, 'monoalkyne_cis_reduction', source, target));
+      } else if (_dissolvingMetal.hasMatch(combined) &&
+          !_lindlar.hasMatch(combined)) {
+        pairs.add((index + 1, 'monoalkyne_trans_reduction', source, target));
+      } else if (_alkylation.hasMatch(step.reaction) &&
           !_combinedAlkylation.hasMatch(combined)) {
         pairs.add((index + 1, 'alkylation', source, target));
-      } else if (step.reaction.contains('水解') &&
-          step.reaction.contains('脱羧') &&
+      } else if ((_decarboxylation.hasMatch(step.reaction) ||
+              _ketonicHydrolysis.hasMatch(step.reaction)) &&
           !_combinedDecarboxylation.hasMatch(combined)) {
-        pairs.add((index + 1, 'ester_decarboxylation', source, target));
+        final kind = _hydrolysis.hasMatch(combined)
+            ? 'ester_decarboxylation'
+            : 'beta_keto_acid_decarboxylation';
+        pairs.add((index + 1, kind, source, target));
+      } else if (!_combinedCarbonyl.hasMatch(combined)) {
+        if (_grignardAddition.hasMatch(step.reaction) &&
+            _methylGrignard.hasMatch(combined)) {
+          pairs.add((index + 1, 'simple_methyl_grignard', source, target));
+        } else if (!_grignardAddition.hasMatch(combined) &&
+            !_deoxygenatingReduction.hasMatch(combined) &&
+            (_carbonylToAlcohol.hasMatch(step.reaction) ||
+                (step.reaction.contains('还原') &&
+                    (_borohydride.hasMatch(reagents) ||
+                        _aluminumHydride.hasMatch(reagents))))) {
+          pairs.add((index + 1, 'simple_carbonyl_reduction', source, target));
+        }
       }
     }
-    if (pairs.isEmpty) return null;
+    if (check == null || pairs.isEmpty) return null;
     List<bool?> results;
     try {
       results = await check([
@@ -2627,9 +3311,18 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
     );
     if (failed == -1) return null;
     final (step, kind, _, _) = pairs[failed];
-    return kind == 'alkylation'
-        ? '第 $step 步标为烷基化，但产物未保留前一步的反应骨架。请核对缺失的碳、羰基或实际使用的反应物。'
-        : '第 $step 步水解并脱羧的产物改变了酯基以外的分子骨架。请核对保留的碳原子和羰基位置。';
+    return switch (kind) {
+      'alkylation' => '第 $step 步标为烷基化，但产物未保留前一步的反应骨架。请核对缺失的碳、羰基或实际使用的反应物。',
+      'cyclopentanone_enamine' => '第 $step 步的结构与环戊酮和吡咯烷形成的烯胺不一致，路线暂待核对。',
+      'monoalkyne_cis_reduction' || 'monoalkyne_trans_reduction' =>
+        '第 $step 步的产物与这组炔烃部分还原试剂预期的烯烃骨架或立体构型不一致，路线暂待核对。',
+      'simple_carbonyl_reduction' => '第 $step 步的产物与该醛或酮直接还原得到的醇不符。请核对碳骨架及羟基位置。',
+      'simple_methyl_grignard' =>
+        '第 $step 步的产物与甲基格氏试剂在羰基上成键得到的醇不符。请核对新增甲基和羟基的位置。',
+      'beta_keto_acid_decarboxylation' =>
+        '第 $step 步 β-酮酸脱羧后的产物未保留应有的碳骨架或酮羰基位置。',
+      _ => '第 $step 步水解并脱羧的产物改变了酯基以外的分子骨架。请核对保留的碳原子和羰基位置。',
+    };
   }
 
   static List<String> _missingQuestions(
@@ -2806,6 +3499,7 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
       completion.text,
       truncated: completion.truncated,
       requireQuestions: requireQuestions,
+      report: report,
     );
   }
 
@@ -2915,6 +3609,7 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
             answer,
             truncated: finishReason == 'length',
             requireQuestions: requireQuestions,
+            report: report,
           );
   }
 
@@ -2938,6 +3633,7 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
     String answer, {
     required bool truncated,
     required bool requireQuestions,
+    void Function(String)? report,
   }) {
     if (requireQuestions) {
       final structured = _structuredBody(answer);
@@ -2947,6 +3643,7 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
         batch,
         _nonemptyString(batch['markdown']) ?? '',
         truncated: truncated,
+        report: report,
       );
     }
     final fence = _jsonFence.firstMatch(answer);
@@ -2969,7 +3666,12 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
     final rawText = object['markdown'];
     final markdown = rawText is String ? rawText.trim() : '';
     if (object.containsKey('answers')) {
-      return _readQuestionBatch(object, markdown, truncated: truncated);
+      return _readQuestionBatch(
+        object,
+        markdown,
+        truncated: truncated,
+        report: report,
+      );
     }
     final route = SynthesisRoute.parse(object['route']);
     final molecules = route == null
@@ -3064,6 +3766,7 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
     Map object,
     String markdown, {
     required bool truncated,
+    void Function(String)? report,
   }) {
     final sections = object['answers'];
     final count = object['question_count'];
@@ -3072,7 +3775,12 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。请核对序号、端点
     final answers = <QuestionAnswer>[];
     final seen = <String>{};
     for (final section in sections) {
-      final answer = QuestionAnswer.parse(section);
+      final answer = QuestionAnswer.parse(
+        section,
+        onInvalidRoute: report == null
+            ? null
+            : (reason) => report('route_schema reason=$reason'),
+      );
       if (answer == null || !seen.add(_questionKey(answer.label))) {
         incomplete = true;
         continue;

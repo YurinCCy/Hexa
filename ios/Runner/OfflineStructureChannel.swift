@@ -2,12 +2,15 @@ import CoreGraphics
 import Flutter
 import Foundation
 import ImageIO
+import UIKit
 
 final class OfflineStructureChannel {
   private let channel: FlutterMethodChannel
   private let model = OfflineStructureModel(bundle: .main)
   private let worker = DispatchQueue(label: "hexa.offline_structure", qos: .userInitiated)
-  private var active: OfflineStructureRequest?
+  private var active: (request: OfflineStructureRequest, result: FlutterResult)?
+  private var closed = false
+  private var memoryWarning: NSObjectProtocol?
 
   init(messenger: FlutterBinaryMessenger) {
     channel = FlutterMethodChannel(name: "hexa/offline_structure", binaryMessenger: messenger)
@@ -18,23 +21,45 @@ final class OfflineStructureChannel {
       }
       self.handle(call, result: result)
     }
+    memoryWarning = NotificationCenter.default.addObserver(
+      forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      self?.clearModel()
+    }
   }
 
   func close() {
+    guard !closed else { return }
+    closed = true
     channel.setMethodCallHandler(nil)
-    active?.cancel()
+    let pending = active
     active = nil
+    pending?.request.cancel()
+    pending?.result(flutterError(.cancelled))
+    if let memoryWarning {
+      NotificationCenter.default.removeObserver(memoryWarning)
+      self.memoryWarning = nil
+    }
+    clearModel()
+  }
+
+  private func clearModel() {
+    worker.async { [model] in model?.clearSessions() }
   }
 
   private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    guard !closed else {
+      result(flutterError(.unavailable))
+      return
+    }
     let arguments = call.arguments as? [String: Any]
     let id = arguments?["id"] as? String
     switch call.method {
     case "available":
       result(model != nil)
     case "cancel":
-      if let active, active.id == id {
-        active.cancel()
+      if let request = active?.request, request.id == id {
+        request.cancel()
       }
       result(nil)
     case "recognize":
@@ -53,23 +78,23 @@ final class OfflineStructureChannel {
         return
       }
       let request = OfflineStructureRequest(id: id)
-      active = request
+      active = (request, result)
       let data = image.data
       worker.async { [weak self] in
         let outcome = autoreleasepool {
           Result { try model.recognize(data, request: request) }
         }
         DispatchQueue.main.async { [weak self] in
-          guard let self, self.active === request else { return }
+          guard let self, let pending = self.active, pending.request === request else { return }
           self.active = nil
           if request.isCancelled {
-            result(self.flutterError(.cancelled))
+            pending.result(self.flutterError(.cancelled))
           } else {
             switch outcome {
             case .success(let smiles):
-              result(smiles)
+              pending.result(smiles)
             case .failure(let error):
-              result(self.flutterError(error as? OfflineStructureError ?? .inference))
+              pending.result(self.flutterError(error as? OfflineStructureError ?? .inference))
             }
           }
         }
@@ -116,32 +141,40 @@ final class OfflineStructureRequest: @unchecked Sendable {
   }
 }
 
-struct OfflineStructureModel {
+struct OfflineStructureModel: @unchecked Sendable {
   static let maxImageBytes = 20 * 1024 * 1024
   private static let imageSide = 384
   private let encoder: URL
   private let decoder: URL
-  private let tokenizer: URL
+  private let tokens: [String]
+  private let sessions = HexaOfflineSessions()
 
   init?(bundle: Bundle) {
     guard let encoder = bundle.url(forResource: "encoder", withExtension: "onnx", subdirectory: "ocsr"),
       let decoder = bundle.url(forResource: "decoder", withExtension: "onnx", subdirectory: "ocsr"),
-      let tokenizer = bundle.url(forResource: "tokens", withExtension: "json", subdirectory: "ocsr")
+      let tokenizer = bundle.url(forResource: "tokens", withExtension: "json", subdirectory: "ocsr"),
+      let data = try? Data(contentsOf: tokenizer),
+      let tokens = try? JSONDecoder().decode([String].self, from: data),
+      tokens.count >= 4
     else { return nil }
     self.encoder = encoder
     self.decoder = decoder
-    self.tokenizer = tokenizer
+    self.tokens = tokens
+  }
+
+  func clearSessions() {
+    sessions.discard()
   }
 
   func recognize(_ image: Data, request: OfflineStructureRequest) throws -> String {
     try request.check()
     let pixels = try autoreleasepool { try Self.imageTensor(image) }
-    let tokens = try JSONDecoder().decode([String].self, from: Data(contentsOf: tokenizer))
     try request.check()
     let candidate: String
     do {
       candidate = try request.inference.recognize(
-        encoderPath: encoder.path, decoderPath: decoder.path, pixels: pixels, tokens: tokens
+        sessions: sessions, encoderPath: encoder.path, decoderPath: decoder.path,
+        pixels: pixels, tokens: tokens
       )
     } catch let error as NSError {
       if error.domain == "hexa.offline_structure",

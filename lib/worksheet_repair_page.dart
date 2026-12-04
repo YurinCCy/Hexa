@@ -182,6 +182,7 @@ class _WorksheetRepairPageState extends State<WorksheetRepairPage> {
                     _recognizeEndpoint(editor, recognizer, scope, confirm),
           recognizeLabel: _image == null ? '选图并离线识别' : '框选并离线识别',
           showManualInitially: recognizer == null || candidateSmiles != null,
+          allowSketch: true,
           onConfirm: (smiles) => Navigator.pop<NamedCompound>(editor, (
             smiles: smiles,
             description: smiles == candidateSmiles ? candidate?.name : null,

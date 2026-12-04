@@ -259,7 +259,7 @@ class WorksheetDisclosureAnchor {
       position.viewportDimension * 0.55,
     );
     final readingStart = math.max(
-      0.0,
+      28.0,
       position.viewportDimension - header.size.height - preview,
     );
     _openingDistance = opening ? math.max(0.0, headerInset - readingStart) : 0;

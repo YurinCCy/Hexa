@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:file_selector/file_selector.dart';
@@ -8,6 +9,49 @@ import 'package:hexa/chat_attachment.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('Supplementary crops require a match with the uploaded bytes', () async {
+    final directory = await Directory.systemTemp.createTemp('hexa-crop-test-');
+    addTearDown(() => directory.delete(recursive: true));
+    final file = File('${directory.path}${Platform.pathSeparator}changing.png');
+    Future<List<int>> png(ui.Color color) async {
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder).drawColor(color, ui.BlendMode.src);
+      final picture = recorder.endRecording();
+      final image = await picture.toImage(800, 640);
+      final data = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+      image.dispose();
+      picture.dispose();
+      return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    }
+
+    await file.writeAsBytes(await png(const ui.Color(0xffff0000)));
+    final draft = await DraftAttachment.read(XFile(file.path));
+    final uploaded = ChatAttachment(
+      name: draft.name,
+      fileId: 'file-api-fixture',
+      isImage: true,
+      expiresAt: DateTime.utc(2099),
+      sha256Digest: await draft.fingerprint(),
+    );
+    expect(
+      await prepareAttachmentViews([draft], uploaded: [uploaded]),
+      isNotEmpty,
+    );
+    expect(
+      await prepareAttachmentViews(
+        [draft],
+        uploaded: [uploaded],
+        cancelled: () => true,
+      ),
+      isEmpty,
+    );
+    await file.writeAsBytes(await png(const ui.Color(0xff0000ff)));
+    expect(
+      await prepareAttachmentViews([draft], uploaded: [uploaded]),
+      isEmpty,
+    );
+  });
 
   test(
     'Camera-sized original remains intact and supplementary views stay bounded',

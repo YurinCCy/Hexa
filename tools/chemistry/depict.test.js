@@ -2,8 +2,56 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Molecule } from 'openchemlib';
 import { chooseLayout, layoutPenalty } from './layout.js';
+import { assessWorksheet } from './worksheet-benchmark.mjs';
+import { assessRouteRun } from './grade-routes.mjs';
+import { restoreSketchDraft, sketchDraft, sketchSmiles } from './sketch_molecule.js';
 
 import '../../assets/chemistry/depict.js';
+
+test('sketch export preserves connected graphs, unresolved stereo and specified E/Z and tetrahedral stereo', () => {
+  const cases = [
+    'c1ccccc1', 'C[C@H](O)CC', 'C[C@@H](O)CC', 'CC(O)CC',
+    'F/C=C/F', 'F/C=C\\F', 'FC=CF', 'C[NH3+]', '[13CH3]CO', 'CC(=O)[O-].[Na+]',
+  ];
+  for (const original of cases) {
+    const reference = Molecule.fromSmiles(original);
+    reference.inventCoordinates();
+    const draft = restoreSketchDraft(sketchDraft(reference));
+    const { smiles } = sketchSmiles(draft);
+    assert.ok(smiles, original);
+    assert.equal(Molecule.fromSmiles(smiles).getIDCode(), reference.getIDCode(), original);
+  }
+});
+
+test('sketch export refuses empty drafts, query atoms and atomic labels that SMILES cannot preserve', () => {
+  assert.deepEqual(sketchSmiles(new Molecule(1, 1)), { issue: 'empty' });
+  assert.deepEqual(sketchSmiles(Molecule.fromSmiles('*')), { issue: 'unsupported' });
+  const query = Molecule.fromSmiles('CC');
+  query.setFragment(true);
+  assert.deepEqual(sketchSmiles(query), { issue: 'unsupported' });
+  const named = Molecule.fromSmiles('CO');
+  named.setAtomCustomLabel(0, 'R');
+  assert.deepEqual(sketchSmiles(named), { issue: 'unsupported' });
+  assert.deepEqual(sketchSmiles(restoreSketchDraft(sketchDraft(named))), { issue: 'unsupported' });
+  const mapped = Molecule.fromSmiles('CCO');
+  mapped.setAtomMapNo(0, 1);
+  assert.deepEqual(sketchSmiles(restoreSketchDraft(sketchDraft(mapped))), { issue: 'unsupported' });
+});
+
+test('worksheet scoring requires two valid endpoints and retains missing cases', () => {
+  const image = 'fixture';
+  const cases = Array.from({ length: 10 }, (_, index) => ({
+    image, expected: index % 2 === 0 ? 'CC' : 'CCO',
+  }));
+  const displayed = [[], ['CC'], ['CC', 'OCC'], null];
+  const score = assessWorksheet({ image, displayed }, { cases });
+  assert.equal(score.questions, 5);
+  assert.equal(score.graph, 1);
+  assert.equal(score.full, 1);
+  assert.deepEqual(score.wrongShown, [1, 2]);
+  assert.deepEqual(score.pending, [4]);
+  assert.deepEqual(score.notRun, [5]);
+});
 
 test('standalone alkylation retains the haloalkyl substrate scaffold', () => {
   const source = 'BrCC(=O)c1ccccc1';
@@ -17,6 +65,49 @@ test('standalone alkylation retains the haloalkyl substrate scaffold', () => {
   ])), [false, true, true, null]);
 });
 
+test('partial reduction checks the scaffold and E/Z for simple alkynes', () => {
+  const cis = 'monoalkyne_cis_reduction';
+  const trans = 'monoalkyne_trans_reduction';
+  const alkyne = 'CC#CCC';
+  assert.deepEqual(JSON.parse(globalThis.hexaRouteStepChecks([
+    [cis, alkyne, 'CC/C=C\\C'],
+    [trans, alkyne, 'CC/C=C/C'],
+    [cis, alkyne, 'CC/C=C/C'],
+    [trans, alkyne, 'CCC=CC'],
+    [cis, alkyne, 'C=CCCC'],
+    [cis, 'C#CCC', 'C=CCC'],
+    [cis, 'OCC#CC', 'OC/C=C/C'],
+  ])), [true, true, false, false, false, true, null]);
+});
+
+test('route grading separates missing answers, wrong shown stereo, and manual review', () => {
+  const start = 'CC#CCC';
+  const z = 'CC/C=C\\C';
+  const e = 'CC/C=C/C';
+  const routes = [{ start, target: z }, { start, target: e }];
+  const rubric = ['missing', 'partial', 'wrong', 'pending', 'failed'].map((id) =>
+    ({ id, routes, review: ['Check conditions'] }));
+  const route = (smiles) => ({ route: { start: { smiles: start }, steps: [{ product: { smiles } }] } });
+  const result = assessRouteRun(rubric, {
+    mode: 'standard',
+    source: 'offlineReplay',
+    cases: {
+      partial: { response: route(z) },
+      wrong: { response: { answers: [route(z), route('CCC=CC')] }, review: ['fail'], promptTokens: 120 },
+      pending: { response: { route_review_pending: true } },
+      failed: { response: null },
+    },
+  });
+  assert.deepEqual(result.cases.map((item) => item.status),
+    ['notRun', 'incomplete', 'answered', 'pending', 'failed']);
+  assert.equal(result.cases[1].wrongShown, 0);
+  assert.equal(result.cases[2].wrongShown, 1);
+  assert.equal(result.cases[2].graphEndpointsMatched, true);
+  assert.equal(result.cases[2].endpointsMatched, false);
+  assert.equal(result.cases[2].manualReview[0].result, 'fail');
+  assert.equal(result.cases[2].promptTokens, 120);
+});
+
 test('ester hydrolysis and decarboxylation retain the positions of other carbonyls', () => {
   const substrate = 'CCC(C(C)=O)(C(=O)OCC)CC(=O)c1ccccc1';
   const movedCarbonyl = 'CCC(C(C)=O)C(=O)Cc1ccccc1';
@@ -26,6 +117,54 @@ test('ester hydrolysis and decarboxylation retain the positions of other carbony
     ['ester_decarboxylation', substrate, correct],
     ['ester_decarboxylation', 'CC(=O)OCC', 'C'],
   ])), [false, true, true]);
+});
+
+test('the confirmed target distinguishes constitutional and stereo differences', () => {
+  const target = 'CCCC(C)C(C)O';
+  const compare = 'same_graph_without_stereo';
+  assert.deepEqual(JSON.parse(globalThis.hexaRouteStepChecks([
+    [compare, target, 'CC(O)C(C)CCC'],
+    [compare, target, 'CCC[C@H](C)[C@H](C)O'],
+    [compare, target, 'CCCCC(C)CO'],
+    [compare, target, 'CCCC(C)C(C)[O-]'],
+    [compare, target, 'CCCC(C)C([13CH3])O'],
+    [compare, target, 'C1CC'],
+  ])), [true, true, false, false, false, null]);
+  const ids = JSON.parse(globalThis.hexaMoleculeIds([
+    target, 'CC(O)C(C)CCC', 'CCC[C@H](C)[C@H](C)O',
+  ]));
+  assert.equal(ids[0], ids[1]);
+  assert.notEqual(ids[0], ids[2]);
+});
+
+test('acetoacetic ester hydrolysis and beta-keto acid decarboxylation preserve the ketone', () => {
+  const ester = 'CCOC(=O)C(CCC)C(C)=O';
+  const acid = 'OC(=O)C(CCC)C(C)=O';
+  const ketone = 'CC(=O)CCCC';
+  const aldehyde = 'CCCC(C)C=O';
+  assert.deepEqual(JSON.parse(globalThis.hexaRouteStepChecks([
+    ['ester_decarboxylation', ester, ketone],
+    ['ester_decarboxylation', ester, aldehyde],
+    ['beta_keto_acid_decarboxylation', acid, ketone],
+    ['beta_keto_acid_decarboxylation', acid, aldehyde],
+    ['beta_keto_acid_decarboxylation', 'CC(=O)O', 'C'],
+  ])), [true, false, true, false, null]);
+});
+
+test('carbonyl reduction and methyl addition do not silently move carbon or hydroxyl groups', () => {
+  const alcohol = 'CCCC(C)C(C)O';
+  const ketone = 'CC(=O)C(C)CCC';
+  const reduce = 'simple_carbonyl_reduction';
+  const add = 'simple_methyl_grignard';
+  assert.deepEqual(JSON.parse(globalThis.hexaRouteStepChecks([
+    [reduce, ketone, alcohol],
+    [reduce, ketone, 'CCCCC(C)CO'],
+    [reduce, 'CC(=O)C(C)CC', alcohol],
+    [reduce, 'CC(=O)OCC', 'CCO'],
+    [add, 'O=CC(C)CCC', alcohol],
+    [add, ketone, alcohol],
+    [add, ketone, 'CCCC(C)C(C)(C)O'],
+  ])), [true, false, false, null, true, false, true]);
 });
 
 test('matches hydrolysis explanations to the full molecular graphs', () => {
@@ -44,6 +183,27 @@ test('matches hydrolysis explanations to the full molecular graphs', () => {
 function draw(smiles, annotate = false) {
   return JSON.parse(globalThis.hexaDrawMolecules([smiles], annotate))[0];
 }
+
+test('separates route syntax, valence and missing structures and checks the enamine graph', () => {
+  const reported = 'C1CCC2=C(C1)N3CCCC3';
+  const overvalent = 'CC1(CCC2CCCC2(C)=O)OCCO1';
+  const cyclopentanone = 'O=C1CCCC1';
+  const wrongRing = 'C1CCC=C(C1)N3CCCC3';
+  const enamine = 'C1CCC=C1N2CCCC2';
+  const inputs = [cyclopentanone, reported, overvalent, null, enamine, '[Na+]'];
+  assert.deepEqual(JSON.parse(globalThis.hexaRouteMoleculeIssues(inputs)), [
+    null, 'syntax', 'valence', 'missing', null, null,
+  ]);
+  const drawings = JSON.parse(globalThis.hexaDrawMolecules(inputs, false, true, true));
+  assert.deepEqual(drawings.map((drawing) => drawing.issue ?? Boolean(drawing.svg)), [
+    true, 'syntax', 'valence', 'missing', true, true,
+  ]);
+  assert.deepEqual(JSON.parse(globalThis.hexaRouteStepChecks([
+    ['cyclopentanone_enamine', cyclopentanone, 'N1(C2=CCCC2)CCCC1'],
+    ['cyclopentanone_enamine', cyclopentanone, wrongRing],
+    ['cyclopentanone_enamine', cyclopentanone, reported],
+  ])), [true, false, null]);
+});
 
 test('draws the named cyclopentanone intermediate and rejects the extra carbonyl branch', () => {
   const invalid = 'CC1(CCC2CCCC2(C)=O)OCCO1';

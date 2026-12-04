@@ -21,7 +21,47 @@ NSString *Code(Failure failure) {
   }
   return @"inference";
 }
+
+struct ModelSessions {
+  Ort::Session encoder;
+  Ort::Session decoder;
+
+  ModelSessions(Ort::Env &environment, NSString *encoderPath, NSString *decoderPath,
+                const Ort::SessionOptions &options)
+      : encoder(environment, encoderPath.fileSystemRepresentation, options),
+        decoder(environment, decoderPath.fileSystemRepresentation, options) {}
+};
 }  // namespace
+
+@interface HexaOfflineSessions ()
+- (std::shared_ptr<ModelSessions>)sessionsWithEncoderPath:(NSString *)encoderPath
+                                             decoderPath:(NSString *)decoderPath;
+@end
+
+@implementation HexaOfflineSessions {
+  std::mutex _sessionLock;
+  std::shared_ptr<ModelSessions> _sessions;
+}
+
+- (std::shared_ptr<ModelSessions>)sessionsWithEncoderPath:(NSString *)encoderPath
+                                             decoderPath:(NSString *)decoderPath {
+  std::lock_guard<std::mutex> lock(_sessionLock);
+  if (!_sessions) {
+    static Ort::Env environment(ORT_LOGGING_LEVEL_ERROR, "hexa");
+    Ort::SessionOptions options;
+    options.SetIntraOpNumThreads(2);
+    options.SetInterOpNumThreads(1);
+    options.SetLogSeverityLevel(ORT_LOGGING_LEVEL_ERROR);
+    _sessions = std::make_shared<ModelSessions>(environment, encoderPath, decoderPath, options);
+  }
+  return _sessions;
+}
+
+- (void)discard {
+  std::lock_guard<std::mutex> lock(_sessionLock);
+  _sessions.reset();
+}
+@end
 
 @implementation HexaOfflineInference {
   std::mutex _lock;
@@ -46,7 +86,8 @@ NSString *Code(Failure failure) {
   }
 }
 
-- (nullable NSString *)recognizeWithEncoderPath:(NSString *)encoderPath
+- (nullable NSString *)recognizeWithSessions:(HexaOfflineSessions *)sessions
+                                         encoderPath:(NSString *)encoderPath
                                     decoderPath:(NSString *)decoderPath
                                          pixels:(NSMutableData *)pixels
                                          tokens:(NSArray<NSString *> *)tokens
@@ -62,11 +103,8 @@ NSString *Code(Failure failure) {
       if (_cancelled) throw Failure::Cancelled;
       _runOptions = run;
     }
-    static Ort::Env environment(ORT_LOGGING_LEVEL_ERROR, "hexa");
-    Ort::SessionOptions options;
-    options.SetIntraOpNumThreads(2);
-    options.SetInterOpNumThreads(1);
-    options.SetLogSeverityLevel(ORT_LOGGING_LEVEL_ERROR);
+    auto models = [sessions sessionsWithEncoderPath:encoderPath decoderPath:decoderPath];
+    if ([self isCancelled]) throw Failure::Cancelled;
     auto memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
 
     const std::array<int64_t, 4> imageShape{1, 3, 384, 384};
@@ -75,11 +113,9 @@ NSString *Code(Failure failure) {
         imageShape.data(), imageShape.size());
     const char *encoderInputs[] = {"image"};
     const char *encoderOutputs[] = {"cross"};
-    Ort::Session encoder(environment, encoderPath.fileSystemRepresentation, options);
-    auto encoded = encoder.Run(*run, encoderInputs, &image, 1, encoderOutputs, 1);
+    auto encoded = models->encoder.Run(*run, encoderInputs, &image, 1, encoderOutputs, 1);
     auto cross = std::move(encoded.front());
     if ([self isCancelled]) throw Failure::Cancelled;
-    Ort::Session decoder(environment, decoderPath.fileSystemRepresentation, options);
 
     const std::array<int64_t, 5> emptyShape{12, 1, 4, 0, 48};
     float emptyCache = 0;
@@ -95,7 +131,7 @@ NSString *Code(Failure failure) {
       std::array<Ort::Value, 3> input{
           Ort::Value::CreateTensor<int64_t>(memory, &token, 1, tokenShape.data(), tokenShape.size()),
           std::move(past), std::move(cross)};
-      auto output = decoder.Run(*run, decoderInputs, input.data(), input.size(), decoderOutputs, 2);
+      auto output = models->decoder.Run(*run, decoderInputs, input.data(), input.size(), decoderOutputs, 2);
       if ([self isCancelled]) throw Failure::Cancelled;
       auto logits = output[0].GetTensorTypeAndShapeInfo();
       if (logits.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||

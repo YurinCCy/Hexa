@@ -290,9 +290,10 @@ class _SpeciesDrawing extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final svg = drawing?.svg;
+    final hasDrawing = svg != null && svg.isNotEmpty;
     return Column(
       children: [
-        if (svg != null)
+        if (hasDrawing)
           MoleculeCanvas(
             svg: svg,
             height: expanded ? 146 : 76,
@@ -303,7 +304,8 @@ class _SpeciesDrawing extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: Text(
-              molecule.smiles == null ? '成分结构待确认' : '无法解析结构',
+              drawing?.issue?.label ??
+                  (molecule.smiles == null ? '成分结构待确认' : '无法解析结构'),
               textAlign: TextAlign.center,
               style: theme.textTheme.labelSmall,
             ),
@@ -334,7 +336,7 @@ class _SpeciesDrawing extends StatelessWidget {
           ),
         if (molecule.smiles case final smiles?
             when expanded &&
-                (svg == null || drawing?.grignardSchematic == true))
+                (!hasDrawing || drawing?.grignardSchematic == true))
           Padding(
             padding: const EdgeInsets.only(top: 6),
             child: SelectableText(
@@ -406,9 +408,9 @@ class _ReactionArrow extends StatelessWidget {
                       style: theme.textTheme.titleMedium,
                     ),
                   ),
-                  if (step.conditions.isNotEmpty)
+                  if (step.displayConditions.isNotEmpty)
                     SelectableText(
-                      step.conditions,
+                      step.displayConditions,
                       style: theme.textTheme.bodyMedium,
                     ),
                 ],
@@ -429,9 +431,9 @@ class _ReactionArrow extends StatelessWidget {
             style: theme.textTheme.labelLarge,
           ),
           Icon(Icons.east, color: theme.colorScheme.primary),
-          if (step.conditions.isNotEmpty)
+          if (step.displayConditions.isNotEmpty)
             Text(
-              step.conditions,
+              step.displayConditions,
               textAlign: TextAlign.center,
               maxLines: 3,
               overflow: TextOverflow.ellipsis,

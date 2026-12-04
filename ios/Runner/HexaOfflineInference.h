@@ -2,16 +2,21 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+@interface HexaOfflineSessions : NSObject
+- (void)discard;
+@end
+
 @interface HexaOfflineInference : NSObject
 
 - (void)cancel;
 
-- (nullable NSString *)recognizeWithEncoderPath:(NSString *)encoderPath
+- (nullable NSString *)recognizeWithSessions:(HexaOfflineSessions *)sessions
+                                         encoderPath:(NSString *)encoderPath
                                     decoderPath:(NSString *)decoderPath
                                          pixels:(NSMutableData *)pixels
                                          tokens:(NSArray<NSString *> *)tokens
                                           error:(NSError *_Nullable *_Nullable)error
-    NS_SWIFT_NAME(recognize(encoderPath:decoderPath:pixels:tokens:));
+    NS_SWIFT_NAME(recognize(sessions:encoderPath:decoderPath:pixels:tokens:));
 
 @end
 
