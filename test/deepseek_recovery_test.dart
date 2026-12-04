@@ -13,6 +13,276 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test('Agreed mechanism endpoints cannot conceal a second unsupported ring closure', () async {
+    const start = 'CCOC(=O)C1CC=CCC1C(C)=O';
+    const product = 'O=C1CC(=O)C2CC=CCC12';
+    var checked = 0;
+    final client = DeepSeekClient(
+      identifyMolecules: (smiles) async => smiles,
+      checkRouteStructures: (steps) async {
+        expect(steps, [('two_ring_closures', start, product)]);
+        checked++;
+        return [false];
+      },
+      createClient: () => MockClient((request) async {
+        final messages = jsonDecode(request.body)['messages'] as List;
+        final system = messages.first['content'] as String;
+        if (system.contains('本轮只记录原题题号')) {
+          return _reply(
+            jsonEncode({
+              'questions': [
+                {'label': '五、2', 'kind': 'mechanism'},
+              ],
+            }),
+          );
+        }
+        if (system.contains('独立核对这些题号对应的反应')) {
+          return _reply(
+            jsonEncode({
+              'checks': [
+                {
+                  'question_id': '1',
+                  'reactants': [start],
+                  'product': product,
+                },
+              ],
+            }),
+          );
+        }
+        return _reply(
+          jsonEncode({
+            'question_count': 1,
+            'answers': [
+              {
+                'label': '五、2',
+                'question_id': '1',
+                'markdown': '经 Dieckmann 缩合关环，再次发生分子内羟醛缩合。',
+                'source_starting_materials': [
+                  {'name': '底物', 'smiles': start},
+                ],
+                'source_target': product,
+                'electron_arrows': [
+                  {'from': '烯醇负离子', 'to': '酯羰基'},
+                ],
+              },
+            ],
+          }),
+        );
+      }),
+    );
+    final answer = await client.answer(
+      apiKey: 'fixture',
+      messages: _worksheet(),
+    );
+    expect(checked, 2);
+    expect(answer.answers.single.routeNote, contains('连续两次关环'));
+    expect(answer.answers.single.electronArrows, isEmpty);
+  });
+
+  test('Partial worksheet inventory does not silently discard independently recounted rows', () async {
+    int scans = 0;
+    final client = DeepSeekClient(
+      createClient: () => MockClient((request) async {
+        final messages = jsonDecode(request.body)['messages'] as List;
+        final system = messages.first['content'] as String;
+        if (system.contains('本轮只记录原题题号')) {
+          scans++;
+          return _reply(
+            jsonEncode({
+              'questions': [
+                {'label': '15', 'kind': 'discussion'},
+                if (scans > 1) {'label': '16', 'kind': 'discussion'},
+              ],
+            }),
+          );
+        }
+        return _reply(
+          jsonEncode({
+            'question_count': 3,
+            'answers': [
+              {'label': '15', 'question_id': '1', 'markdown': '原题第一行。'},
+              {'label': '16', 'question_id': '2', 'markdown': '原题第二行。'},
+              {'label': '99', 'question_id': '3', 'markdown': '图外条目。'},
+            ],
+          }),
+        );
+      }),
+    );
+    final answer = await client.answer(
+      apiKey: 'fixture',
+      messages: _worksheet(),
+    );
+    expect(scans, 2);
+    expect(answer.answers.map((item) => item.label), ['15', '16']);
+  });
+
+  test('Image task types keep blanks, mechanisms and discussion out of route recovery', () async {
+    const reactants = [
+      {'name': '苯甲酸', 'smiles': 'O=C(O)c1ccccc1'},
+      {'name': '2-丁醇', 'smiles': 'CCC(C)O'},
+    ];
+    const ester = 'CCC(C)OC(=O)c1ccccc1';
+    var answerCalls = 0;
+    final client = DeepSeekClient(
+      identifyMolecules: (smiles) async => smiles,
+      createClient: () => MockClient((request) async {
+        final messages = jsonDecode(request.body)['messages'] as List;
+        final system = messages.first['content'] as String;
+        if (system.contains('本轮只记录原题题号')) {
+          return _reply(
+            jsonEncode({
+              'questions': [
+                {
+                  'label': '19',
+                  'kind': 'completion',
+                  'synthesis': true,
+                  'blanks': 2,
+                  'targets': [
+                    {'smiles': null},
+                  ],
+                },
+                {'label': '五、1', 'kind': 'mechanism'},
+                {'label': '六、1', 'kind': 'discussion'},
+                {'label': '六、2', 'kind': 'discussion'},
+              ],
+            }),
+          );
+        }
+        if (system.contains('独立核对这些题号对应的反应')) {
+          return _reply(
+            jsonEncode({
+              'checks': [
+                {
+                  'question_id': '1',
+                  'blanks': ['O=C1Cc2ccccc2C1', 'O=C1CCc2ccccc21'],
+                },
+                {
+                  'question_id': '2',
+                  'reactants': ['O=C(O)c1ccccc1', 'CCC(C)O'],
+                  'product': ester,
+                },
+              ],
+            }),
+          );
+        }
+        answerCalls++;
+        final retry = answerCalls == 2;
+        return _reply(
+          jsonEncode({
+            'question_count': retry ? 1 : 4,
+            'answers': [
+              {
+                'label': '19',
+                'question_id': '1',
+                'synthesis': true,
+                'markdown': '按空格依次填写。',
+                'molecules': [
+                  {
+                    'name': 'a',
+                    'smiles': retry ? 'O=C1Cc2ccccc2C1' : 'O=C1CCCC1',
+                  },
+                  {'name': 'b', 'smiles': 'O=C1CCc2ccccc21'},
+                ],
+              },
+              if (!retry) ...[
+                {
+                  'label': '五、1',
+                  'question_id': '2',
+                  'markdown': '羰基活化后发生酰基取代。',
+                  'source_starting_materials': reactants,
+                  'source_target': ester,
+                  'electron_arrows': [
+                    {'from': '醇氧孤对电子', 'to': '质子化羰基的碳'},
+                  ],
+                },
+                {
+                  'label': '六、1',
+                  'question_id': '3',
+                  'synthesis': true,
+                  'markdown': '第一问解释。',
+                },
+                {'label': '六、2', 'question_id': '4', 'markdown': '第二问解释。'},
+              ],
+            ],
+          }),
+        );
+      }),
+    );
+    final reply = await client.answer(
+      apiKey: 'fixture',
+      messages: _worksheet(),
+    );
+    expect(answerCalls, 2);
+    expect(reply.answers.map((answer) => answer.label), [
+      '19',
+      '五、1',
+      '六、1',
+      '六、2',
+    ]);
+    expect(
+      reply.answers.every(
+        (answer) => !answer.synthesis && answer.routeNote.isEmpty,
+      ),
+      isTrue,
+    );
+    expect(reply.answers.first.molecules.first.smiles, 'O=C1Cc2ccccc2C1');
+    final mechanism = reply.answers[1];
+    expect(
+      QuestionAnswer.parse(mechanism.toJson())!.electronArrows,
+      mechanism.electronArrows,
+    );
+  });
+
+  test('Repair rejects an additional four-carbon feedstock under a three-carbon limit', () async {
+    var calls = 0;
+    final client = DeepSeekClient(
+      identifyMolecules: (smiles) async => smiles,
+      inspectStructure: (_) async => (
+        aromaticRings: 0,
+        bromine: 1,
+        chlorine: 0,
+        carbonCount: 4,
+        ketoneBranchDistance: null,
+        singleRingSize: null,
+        acyclicHydrocarbon: false,
+        complexRings: false,
+        stereoCenters: 0,
+        stereo: <String>[],
+      ),
+      createClient: () => MockClient((request) async {
+        calls++;
+        final result = _routeAnswer(
+          '六、2',
+          'CCOC(=O)CC(=O)OCC',
+          'O=C1CCC(=O)O1',
+        );
+        final steps = (result['route'] as Map)['steps'] as List;
+        steps.single['reagents'] = 'NaOEt，溴乙酸乙酯';
+        return _reply(
+          jsonEncode({
+            'question_count': 1,
+            'answers': [result],
+          }),
+        );
+      }),
+    );
+    final reply = await client.repairWorksheet(
+      apiKey: 'fixture',
+      original: _worksheet().single,
+      correction: const WorksheetCorrection(
+        '六、2',
+        start: 'CCOC(=O)CC(=O)OCC',
+        target: 'O=C1CCC(=O)O1',
+      ),
+      sourceCandidates: const WorksheetCandidates(
+        materialConstraint: '不超过三碳的原料',
+      ),
+    );
+    expect(calls, 2);
+    expect(reply.answers.single.route, isNull);
+    expect(reply.answers.single.routeNote, contains('溴乙酸乙酯有 4 个碳'));
+  });
+
   const namedMaterials = [
     {'name': '乙酰乙酸乙酯', 'smiles': 'CC(=O)CC(=O)OCC'},
     {'name': '苯', 'smiles': 'c1ccccc1'},
@@ -896,9 +1166,13 @@ void main() {
     expect(result.answers.single.route?.start.smiles, start);
   });
 
-  for (final dropsMaterial in [true, false]) {
+  for (final (dropsMaterial, addedLater) in [
+    (true, false),
+    (false, false),
+    (false, true),
+  ]) {
     test(
-      'Worksheet route checks every named material (omitted: $dropsMaterial)',
+      'Worksheet route checks every named material (omitted: $dropsMaterial, added later: $addedLater)',
       () async {
         var calls = 0;
         final client = DeepSeekClient(
@@ -931,7 +1205,12 @@ void main() {
               id: '1',
             );
             result['source_starting_materials'] = namedMaterials;
-            if (!dropsMaterial) {
+            if (addedLater) {
+              final steps = (result['route'] as Map)['steps'] as List;
+              steps.single['substrates'] = [
+                {'name': '苯', 'smiles': 'C1=CC=CC=C1'},
+              ];
+            } else if (!dropsMaterial) {
               (result['route'] as Map)['start'] = {
                 'name': '题设原料',
                 'components': [
@@ -1040,6 +1319,184 @@ void main() {
       '乙酰乙酸乙酯',
       '苯',
     ]);
+  });
+
+  group('五、2 多原料重算', () {
+    const malonate = 'CCOC(=O)CC(=O)OCC';
+    const acetoacetate = 'CC(=O)CC(=O)OCC';
+    const reorderedAcetoacetate = 'CCOC(=O)CC(=O)C';
+    const target = 'C(CC1(C)CCCC(=O)C1)(=O)O';
+    const first = {'name': '丙二酸二乙酯', 'smiles': malonate};
+    const second = {'name': '乙酰乙酸乙酯', 'smiles': acetoacetate};
+    final correction = WorksheetCorrection.parse({
+      'label': '五、2',
+      'starting_materials': [
+        {'description': first['name'], 'smiles': malonate},
+        {'description': second['name'], 'smiles': acetoacetate},
+      ],
+      'target_smiles': target,
+    })!;
+
+    Future<ChatMessage> recalculate({
+      Object start = first,
+      Map<String, Object> stepDetail = const {},
+      String product = target,
+      int requests = 1,
+      bool rejectsStep = false,
+    }) async {
+      var calls = 0;
+      final client = DeepSeekClient(
+        identifyMolecules: (smiles) async => [
+          for (final entry in smiles)
+            entry == reorderedAcetoacetate ? acetoacetate : entry,
+        ],
+        checkRouteStructures: rejectsStep
+            ? (pairs) async => [
+                for (final (kind, from, _) in pairs)
+                  if (kind == 'alkylation') from != malonate else null,
+              ]
+            : null,
+        createClient: () => MockClient((request) async {
+          calls++;
+          final messages = (jsonDecode(request.body)['messages'] as List);
+          final prompt = messages.first['content'] as String;
+          expect(prompt, contains('本题已确认 2 种题设原料'));
+          expect(prompt, contains('包括后续步骤才加入的原料'));
+          expect(
+            prompt,
+            contains(
+              '"components":[${jsonEncode(first)},${jsonEncode(second)}]',
+            ),
+          );
+          final result = _routeAnswer('五、2', malonate, product);
+          final route = result['route'] as Map;
+          route['start'] = start;
+          (route['steps'] as List).single.addAll(stepDetail);
+          return _reply(
+            jsonEncode({
+              'question_count': 1,
+              'answers': [
+                {
+                  ...result,
+                  'source_starting_materials': [first, second],
+                },
+              ],
+            }),
+          );
+        }),
+      );
+      final reply = await client.repairWorksheet(
+        apiKey: 'fixture',
+        original: _worksheet().single,
+        correction: correction,
+      );
+      expect(calls, requests);
+      final route = reply.answers.single.route;
+      if (route != null) {
+        expect(route.start.species.map((item) => item.smiles), [
+          malonate,
+          acetoacetate,
+        ]);
+      }
+      return reply;
+    }
+
+    test('Recovers two verified structures in a dotted start', () async {
+      final reply = await recalculate(
+        start: {'name': '题设原料', 'smiles': '$malonate.$reorderedAcetoacetate'},
+      );
+      expect(reply.answers.single.route, isNotNull);
+    });
+
+    test('Retains structural entries missing display names', () async {
+      final reply = await recalculate(
+        start: {
+          'components': [
+            first,
+            {'smiles': reorderedAcetoacetate},
+          ],
+        },
+      );
+      expect(reply.answers.single.route, isNotNull);
+    });
+
+    test('Recovers and keeps a separately listed step substrate', () async {
+      final reply = await recalculate(
+        stepDetail: {
+          'substrates': [
+            {'name': second['name']!, 'smiles': reorderedAcetoacetate},
+          ],
+        },
+      );
+      final step = reply.answers.single.route!.steps.single;
+      expect(step.substrates.single.smiles, reorderedAcetoacetate);
+      expect(step.displayConditions, contains('加入 乙酰乙酸乙酯'));
+      final reopened = SynthesisRoute.parse(
+        reply.answers.single.route!.toJson(),
+      );
+      expect(reopened!.steps.single.substrates.single.name, second['name']);
+    });
+
+    test('Recovers exact named additions in legacy step text', () async {
+      final reagent = await recalculate(stepDetail: {'reagents': '乙酰乙酸乙酯、乙醇'});
+      expect(reagent.answers.single.route, isNotNull);
+      final condition = await recalculate(
+        stepDetail: {'conditions': '随后滴加乙酰乙酸乙酯，搅拌'},
+      );
+      expect(condition.answers.single.route, isNotNull);
+    });
+
+    test(
+      'Does not use source transcription or similar names as step evidence',
+      () async {
+        final absent = await recalculate(requests: 2);
+        expect(absent.answers.single.routeNote, contains('原料清单缺少'));
+        final other = await recalculate(
+          stepDetail: {'reagents': '乙酸乙酯或乙酰乙酸乙酯'},
+          requests: 2,
+        );
+        expect(other.answers.single.route, isNull);
+        final optional = await recalculate(
+          stepDetail: {'conditions': '加入乙酰乙酸乙酯，或加入乙酸乙酯'},
+          requests: 2,
+        );
+        expect(optional.answers.single.route, isNull);
+      },
+    );
+
+    test(
+      'Does not conceal a wrong starting material or a wrong endpoint',
+      () async {
+        final wrongStart = await recalculate(
+          start: {'name': '苯', 'smiles': 'c1ccccc1'},
+          stepDetail: {
+            'substrates': [first, second],
+          },
+          requests: 2,
+        );
+        expect(wrongStart.answers.single.route, isNull);
+        final wrongEnd = await recalculate(
+          stepDetail: {'reagents': '乙酰乙酸乙酯'},
+          product: 'CCO',
+          requests: 2,
+        );
+        expect(wrongEnd.answers.single.route, isNull);
+        expect(wrongEnd.answers.single.routeNote, contains('最后一步产物'));
+      },
+    );
+
+    test(
+      'Still checks the first reaction against its actual initial substrate',
+      () async {
+        final reply = await recalculate(
+          stepDetail: {'reaction': '烷基化', 'reagents': '乙酰乙酸乙酯'},
+          rejectsStep: true,
+          requests: 2,
+        );
+        expect(reply.answers.single.route, isNull);
+        expect(reply.answers.single.routeNote, contains('第 1 步标为烷基化'));
+      },
+    );
   });
 
   test(

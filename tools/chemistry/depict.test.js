@@ -8,6 +8,17 @@ import { restoreSketchDraft, sketchDraft, sketchSmiles } from './sketch_molecule
 
 import '../../assets/chemistry/depict.js';
 
+test('distinguishes aryl-amine chain length and rejects direct anhydride formation from a monoacid', () => {
+  const checks = JSON.parse(globalThis.hexaRouteStepChecks([
+    ['aryl_nitrogen_bonds:3', 'CNCCc1ccccc1', 'CNCCc1ccccc1'],
+    ['aryl_nitrogen_bonds:3', 'CNCCCc1ccccc1', 'CNCCCc1ccccc1'],
+    ['cyclic_anhydride', 'O=C(O)CCCBr', 'O=C1CCC(=O)O1'],
+    ['cyclic_anhydride', 'O=C(O)CCC(=O)O', 'O=C1CCC(=O)O1'],
+    ['two_ring_closures', 'CCOC(=O)C1CC=CCC1C(C)=O', 'O=C1CC(=O)C2CC=CCC12'],
+  ]));
+  assert.deepEqual(checks, [true, false, false, true, false]);
+});
+
 test('sketch export preserves connected graphs, unresolved stereo and specified E/Z and tetrahedral stereo', () => {
   const cases = [
     'c1ccccc1', 'C[C@H](O)CC', 'C[C@@H](O)CC', 'CC(O)CC',

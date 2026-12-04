@@ -289,14 +289,75 @@ function monoalkyneReductionMatches(substrate, product, expectedParity) {
     (terminal || parity === expectedParity);
 }
 
+function arylNitrogenDistance(molecule) {
+  molecule.ensureHelperArrays(Molecule.cHelperRings);
+  const arylCarbons = [];
+  const nitrogens = [];
+  for (let atom = 0; atom < molecule.getAllAtoms(); atom++) {
+    const element = molecule.getAtomicNo(atom);
+    if (element === 6 && molecule.isAromaticAtom(atom)) arylCarbons.push(atom);
+    if (element === 7 && !molecule.isRingAtom(atom)) nitrogens.push(atom);
+  }
+  if (arylCarbons.length !== 6 || nitrogens.length !== 1) return null;
+  const distances = arylCarbons.map((atom) => molecule.getPathLength(atom, nitrogens[0]))
+    .filter((distance) => distance > 0);
+  return distances.length ? Math.min(...distances) : null;
+}
+
+function isAcylCarbon(molecule, atom) {
+  if (molecule.getAtomicNo(atom) !== 6) return false;
+  for (let index = 0; index < molecule.getConnAtoms(atom); index++) {
+    if (molecule.getConnBondOrder(atom, index) === 2 &&
+        molecule.getAtomicNo(molecule.getConnAtom(atom, index)) === 8) return true;
+  }
+  return false;
+}
+
+function cyclicAnhydridePossible(substrate, product) {
+  product.ensureHelperArrays(Molecule.cHelperRings);
+  let ringAnhydride = false;
+  for (let atom = 0; atom < product.getAllAtoms(); atom++) {
+    if (product.getAtomicNo(atom) !== 8 || !product.isRingAtom(atom) ||
+        product.getConnAtoms(atom) !== 2) continue;
+    if ([0, 1].every((index) => isAcylCarbon(product, product.getConnAtom(atom, index)))) {
+      ringAnhydride = true;
+      break;
+    }
+  }
+  if (!ringAnhydride) return null;
+  let acylSites = 0;
+  for (let atom = 0; atom < substrate.getAllAtoms(); atom++) {
+    if (!isAcylCarbon(substrate, atom)) continue;
+    for (let index = 0; index < substrate.getConnAtoms(atom); index++) {
+      const element = substrate.getAtomicNo(substrate.getConnAtom(atom, index));
+      if ([7, 8, 9, 16, 17, 35, 53].includes(element) &&
+          substrate.getConnBondOrder(atom, index) === 1) {
+        acylSites++;
+        break;
+      }
+    }
+  }
+  return acylSites >= 2;
+}
+
 globalThis.hexaRouteStepChecks = (steps) => JSON.stringify(steps.map(([kind, source, target]) => {
   try {
     const substrate = parseMolecule(source);
     const product = parseMolecule(target);
     if (!substrate || !product) return null;
+    if (kind.startsWith('aryl_nitrogen_bonds:')) {
+      const distance = arylNitrogenDistance(substrate);
+      return distance === null ? null : distance === Number(kind.split(':')[1]);
+    }
+    if (kind === 'two_ring_closures') {
+      const cycles = (molecule) =>
+        molecule.getAllBonds() - molecule.getAllAtoms() + molecule.getFragments().length;
+      return cycles(product) - cycles(substrate) >= 2;
+    }
     if (kind === 'same_graph_without_stereo') return sameGraphWithoutStereo(substrate, product);
     if (substrate.getFragments().length !== 1) return null;
     substrate.ensureHelperArrays(Molecule.cHelperRings);
+    if (kind === 'cyclic_anhydride') return cyclicAnhydridePossible(substrate, product);
     if (kind === 'alkylation') return alkylationPreservesScaffold(substrate, product);
     if (kind === 'ester_decarboxylation') return ethylEsterDecarboxylationMatches(substrate, product);
     if (kind === 'beta_keto_acid_decarboxylation') return betaKetoAcidDecarboxylationMatches(substrate, product);

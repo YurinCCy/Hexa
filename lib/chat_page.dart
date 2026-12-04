@@ -2817,6 +2817,8 @@ class _AssistantReply extends StatelessWidget {
                           answer.route,
                           answer.molecules,
                         ),
+                        if (answer.electronArrows.isNotEmpty)
+                          _ElectronTransfers(arrows: answer.electronArrows),
                       ],
                     ],
                   ),
@@ -2911,6 +2913,8 @@ class _AssistantReply extends StatelessWidget {
               ),
             if (!answer.needsRouteReview) ...[
               ..._content(answer.text, answer.route, answer.molecules),
+              if (answer.electronArrows.isNotEmpty)
+                _ElectronTransfers(arrows: answer.electronArrows),
               ..._recalculationActions(answer.label, firstReady),
             ],
           ],
@@ -3429,6 +3433,79 @@ class _WorksheetResultSummaryState extends State<_WorksheetResultSummary> {
       ),
     );
   }
+}
+
+class _ElectronTransfers extends StatelessWidget {
+  const _ElectronTransfers({required this.arrows});
+
+  final List<ElectronArrow> arrows;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card.filled(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('电子转移', style: theme.textTheme.titleSmall),
+            for (final arrow in arrows)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Semantics(
+                  label: '电子从${arrow.from}移向${arrow.to}',
+                  excludeSemantics: true,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(child: Text(arrow.from)),
+                      const SizedBox(width: 6),
+                      CustomPaint(
+                        size: const Size(30, 22),
+                        painter: _ElectronArrowPainter(
+                          theme.colorScheme.primary,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(child: Text(arrow.to)),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ElectronArrowPainter extends CustomPainter {
+  const _ElectronArrowPainter(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1.7
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke;
+    canvas.drawPath(
+      Path()
+        ..moveTo(2, 17)
+        ..cubicTo(7, 3, 21, 3, 27, 16)
+        ..moveTo(26, 9)
+        ..lineTo(27, 16)
+        ..lineTo(20, 14),
+      paint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_ElectronArrowPainter oldDelegate) =>
+      color != oldDelegate.color;
 }
 
 class _WorksheetReviewNote extends StatefulWidget {

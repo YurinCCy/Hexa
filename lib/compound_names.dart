@@ -52,6 +52,7 @@ const knownCompounds = <String, String>{
   '乙酸乙酯': 'CC(=O)OCC',
   '醋酸乙酯': 'CC(=O)OCC',
   '乙酰乙酸乙酯': 'CC(=O)CC(=O)OCC',
+  '丙二酸二乙酯': 'CCOC(=O)CC(=O)OCC',
   '乙醚': 'CCOCC',
   '二乙醚': 'CCOCC',
   '四氢呋喃': 'C1CCOC1',

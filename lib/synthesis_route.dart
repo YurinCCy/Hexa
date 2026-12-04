@@ -8,22 +8,35 @@ class MoleculeStructure {
   List<MoleculeStructure> get species =>
       components.isEmpty ? [this] : components;
 
-  static MoleculeStructure? parse(Object? value, {bool allowMixture = true}) {
+  static MoleculeStructure? parse(
+    Object? value, {
+    bool allowMixture = true,
+    String? fallbackName,
+  }) {
     if (value is! Map) return null;
     final name = value['name'];
-    if (name is! String || name.trim().isEmpty) return null;
     final rawSmiles = value['smiles'];
     final smiles = rawSmiles is String ? rawSmiles.trim() : null;
     final rawComponents = value['components'];
     final components = <MoleculeStructure>[];
     if (allowMixture && rawComponents is List) {
-      for (final item in rawComponents.take(6)) {
-        if (parse(item, allowMixture: false) case final component?) {
+      for (final (index, item) in rawComponents.take(6).indexed) {
+        if (parse(
+              item,
+              allowMixture: false,
+              fallbackName: fallbackName == null ? null : '原料 ${index + 1}',
+            )
+            case final component?) {
           components.add(component);
         }
       }
     }
-    final label = name.trim();
+    final label = name is String && name.trim().isNotEmpty
+        ? name.trim()
+        : smiles?.isNotEmpty == true || components.isNotEmpty
+        ? fallbackName
+        : null;
+    if (label == null) return null;
     final reference = switch (label) {
       '邻硝基甲苯' => _nitrotoluenePair[0].smiles,
       '对硝基甲苯' => _nitrotoluenePair[1].smiles,
@@ -74,6 +87,7 @@ class SynthesisStep {
     this.workup = '',
     this.selectivity = '',
     this.byproducts = '',
+    this.substrates = const [],
   });
 
   final String reaction;
@@ -83,8 +97,11 @@ class SynthesisStep {
   final String workup;
   final String selectivity;
   final String byproducts;
+  final List<MoleculeStructure> substrates;
 
   String get displayConditions => [
+    if (substrates.isNotEmpty)
+      '加入 ${substrates.map((item) => item.name).join('、')}',
     if (reagents.isNotEmpty) '试剂 $reagents',
     if (conditions.isNotEmpty) conditions,
     if (workup.isNotEmpty) '后处理 $workup',
@@ -104,6 +121,7 @@ class SynthesisStep {
     workup: workup ?? this.workup,
     selectivity: selectivity,
     byproducts: byproducts,
+    substrates: substrates,
   );
 
   static final _silverOxidation = RegExp(
@@ -196,6 +214,8 @@ class SynthesisStep {
     if (workup.isNotEmpty) 'workup': workup,
     if (selectivity.isNotEmpty) 'selectivity': selectivity,
     if (byproducts.isNotEmpty) 'byproducts': byproducts,
+    if (substrates.isNotEmpty)
+      'substrates': [for (final substrate in substrates) substrate.toJson()],
   };
 }
 
@@ -228,7 +248,7 @@ class SynthesisRoute {
       onInvalid?.call(value == null ? 'absent' : 'not_object');
       return null;
     }
-    final start = MoleculeStructure.parse(value['start']);
+    final start = MoleculeStructure.parse(value['start'], fallbackName: '题设原料');
     final rawSteps = value['steps'];
     if (start == null) {
       onInvalid?.call('invalid_start');
@@ -263,6 +283,16 @@ class SynthesisRoute {
       final conditions = field('conditions');
       final reagents = field('reagents');
       final workup = field('workup');
+      final inputs = rawStep['substrates'];
+      final substrates = [
+        if (inputs is List)
+          for (final (index, input) in inputs.take(6).indexed)
+            ?MoleculeStructure.parse(
+              input,
+              allowMixture: false,
+              fallbackName: '加入原料 ${index + 1}',
+            ),
+      ];
       // This recorded intermediate has an extra methyl on the carbonyl carbon.
       // The named substituent already contains the methyl on the ketal carbon.
       if (index < rawSteps.length - 1 &&
@@ -304,6 +334,7 @@ class SynthesisRoute {
           workup: workup,
           selectivity: field('selectivity'),
           byproducts: field('byproducts'),
+          substrates: substrates,
         ),
       );
     }
