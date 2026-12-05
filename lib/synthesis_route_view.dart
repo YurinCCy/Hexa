@@ -119,11 +119,6 @@ class _SynthesisRouteViewState extends State<SynthesisRouteView> {
                         ),
                       ),
                     )
-                  else if (drawings == null)
-                    const Padding(
-                      padding: EdgeInsets.fromLTRB(12, 4, 12, 16),
-                      child: MotionProgress('正在绘制结构图'),
-                    )
                   else ...[
                     Padding(
                       padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
@@ -137,7 +132,7 @@ class _SynthesisRouteViewState extends State<SynthesisRouteView> {
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                       child: Row(
                         children: [
-                          _MoleculePanel(route.start, drawings.first),
+                          _MoleculePanel(route.start, drawings?.first),
                           for (var i = 0; i < route.steps.length; i++) ...[
                             SizedBox(
                               width: 108,
@@ -145,7 +140,7 @@ class _SynthesisRouteViewState extends State<SynthesisRouteView> {
                             ),
                             _MoleculePanel(
                               route.steps[i].product,
-                              drawings[i + 1],
+                              drawings?[i + 1],
                             ),
                           ],
                         ],
@@ -153,9 +148,12 @@ class _SynthesisRouteViewState extends State<SynthesisRouteView> {
                     ),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-                      child: Text(
-                        '左右滑动查看各步骤',
-                        style: theme.textTheme.labelSmall,
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          drawings == null ? '正在绘制结构图' : '左右滑动查看各步骤',
+                          style: theme.textTheme.labelSmall,
+                        ),
                       ),
                     ),
                   ],
@@ -242,7 +240,7 @@ class _MoleculePanel extends StatelessWidget {
   const _MoleculePanel(this.molecule, this.drawings, {this.expanded = false});
 
   final MoleculeStructure molecule;
-  final List<MoleculeDrawing?> drawings;
+  final List<MoleculeDrawing?>? drawings;
   final bool expanded;
 
   @override
@@ -270,7 +268,12 @@ class _MoleculePanel extends StatelessWidget {
             ],
             for (final (index, part) in species.indexed) ...[
               if (index > 0) const Divider(),
-              _SpeciesDrawing(part, drawings[index], expanded: expanded),
+              _SpeciesDrawing(
+                part,
+                drawings?[index],
+                expanded: expanded,
+                loading: drawings == null,
+              ),
             ],
           ],
         ),
@@ -280,11 +283,17 @@ class _MoleculePanel extends StatelessWidget {
 }
 
 class _SpeciesDrawing extends StatelessWidget {
-  const _SpeciesDrawing(this.molecule, this.drawing, {required this.expanded});
+  const _SpeciesDrawing(
+    this.molecule,
+    this.drawing, {
+    required this.expanded,
+    required this.loading,
+  });
 
   final MoleculeStructure molecule;
   final MoleculeDrawing? drawing;
   final bool expanded;
+  final bool loading;
 
   @override
   Widget build(BuildContext context) {
@@ -300,16 +309,20 @@ class _SpeciesDrawing extends StatelessWidget {
             label: '${molecule.name}结构式',
             zoomable: expanded,
           )
-        else
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Text(
-              drawing?.issue?.label ??
-                  (molecule.smiles == null ? '成分结构待确认' : '无法解析结构'),
-              textAlign: TextAlign.center,
-              style: theme.textTheme.labelSmall,
+        else if (!loading)
+          ConstrainedBox(
+            constraints: BoxConstraints(minHeight: expanded ? 32 : 76),
+            child: Center(
+              child: Text(
+                drawing?.issue?.label ??
+                    (molecule.smiles == null ? '成分结构待确认' : '无法解析结构'),
+                textAlign: TextAlign.center,
+                style: theme.textTheme.labelSmall,
+              ),
             ),
-          ),
+          )
+        else
+          const SizedBox(height: 76),
         Text(
           molecule.name,
           textAlign: TextAlign.center,

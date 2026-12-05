@@ -1,0 +1,27 @@
+{
+  "source": "ISSUES.md §43–45",
+  "cases": [
+    {"id":"p1-5-1","page":1,"label":"五、1","kind":"mechanism","resent":true,"outcome":"wrong","errors":["MECHANISM_ERROR","PARSE_ERROR"]},
+    {"id":"p1-5-2","page":1,"label":"五、2","kind":"mechanism","resent":true,"outcome":"wrong","errors":["MECHANISM_ERROR","STRUCTURE_ERROR"]},
+    {"id":"p1-6-1","page":1,"label":"六、1","kind":"synthesis","resent":true,"outcome":"correct","errors":[]},
+    {"id":"p1-6-2","page":1,"label":"六、2","kind":"synthesis","resent":true,"outcome":"wrong","errors":["STRUCTURE_ERROR","CONSISTENCY_ERROR","VALIDATION_ERROR"]},
+    {"id":"p1-6-3","page":1,"label":"六、3","kind":"synthesis","resent":false,"outcome":"wrong","errors":["KNOWLEDGE_ERROR","CONSTRAINT_ERROR","VALIDATION_ERROR"]},
+    {"id":"p2-17","page":2,"label":"17","kind":"completion","resent":true,"outcome":"wrong","errors":["STRUCTURE_ERROR"]},
+    {"id":"p2-18","page":2,"label":"18","kind":"completion","resent":true,"outcome":"wrong","errors":["CONDITION_ERROR","REASONING_ERROR"]},
+    {"id":"p2-19","page":2,"label":"19","kind":"completion","resent":true,"outcome":"wrong","errors":["STRUCTURE_ERROR"]},
+    {"id":"p2-20","page":2,"label":"20","kind":"completion","resent":true,"outcome":"wrong","errors":["STRUCTURE_ERROR"]},
+    {"id":"p2-21","page":2,"label":"21","kind":"completion","resent":true,"outcome":"wrong","errors":["TRUNCATION_ERROR","PARSE_ERROR","STRUCTURE_ERROR","REASONING_ERROR"]},
+    {"id":"p2-22","page":2,"label":"22","kind":"completion","resent":true,"outcome":"wrong","errors":["SMILES_ERROR","CONSISTENCY_ERROR"]},
+    {"id":"p3-15","page":3,"label":"15","kind":"completion","resent":true,"outcome":"wrong","errors":["STRUCTURE_ERROR"]},
+    {"id":"p3-16","page":3,"label":"16","kind":"completion","resent":true,"outcome":"wrong","errors":["STRUCTURE_ERROR"]},
+    {"id":"p3-17","page":3,"label":"17","kind":"completion","resent":true,"outcome":"wrong","errors":["REASONING_ERROR","STRUCTURE_ERROR"]},
+    {"id":"p3-18","page":3,"label":"18","kind":"completion","resent":false,"outcome":"correct","errors":[]},
+    {"id":"p3-19","page":3,"label":"19","kind":"completion","resent":true,"outcome":"wrong","errors":["STEREOCHEMISTRY_ERROR","PARSE_ERROR"]},
+    {"id":"p3-20","page":3,"label":"20","kind":"completion","resent":true,"outcome":"wrong","errors":["STRUCTURE_ERROR"]},
+    {"id":"p4-5-1","page":4,"label":"五、1","kind":"synthesis","resent":false,"outcome":"wrong","errors":["KNOWLEDGE_ERROR","VALIDATION_ERROR"]},
+    {"id":"p4-5-2","page":4,"label":"五、2","kind":"synthesis","resent":true,"outcome":"missing","errors":["CONSTRAINT_ERROR"]},
+    {"id":"p4-5-3","page":4,"label":"五、3","kind":"synthesis","resent":false,"outcome":"correct","errors":[]},
+    {"id":"p4-6-1","page":4,"label":"六、1","kind":"discussion","resent":false,"outcome":"wrong","errors":["KNOWLEDGE_ERROR","REASONING_ERROR"]},
+    {"id":"p4-6-2","page":4,"label":"六、2","kind":"discussion","resent":false,"outcome":"wrong","errors":["KNOWLEDGE_ERROR","REASONING_ERROR"]}
+  ]
+}

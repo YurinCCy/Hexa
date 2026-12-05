@@ -107,6 +107,8 @@ class MotionDisclosure extends StatefulWidget {
 
 class _MotionDisclosureState extends State<MotionDisclosure> {
   final _anchor = WorksheetDisclosureAnchor();
+  final _headerFocus = FocusNode();
+  final _bodyFocus = FocusScopeNode();
   bool? _storedExpanded;
   bool _opened = false;
 
@@ -124,6 +126,7 @@ class _MotionDisclosureState extends State<MotionDisclosure> {
 
   void _toggle() {
     final opening = !_expanded;
+    if (!opening && _bodyFocus.hasFocus) _headerFocus.requestFocus();
     _anchor.begin(context, opening: opening);
     setState(() {
       _storedExpanded = opening;
@@ -137,6 +140,8 @@ class _MotionDisclosureState extends State<MotionDisclosure> {
   @override
   void dispose() {
     _anchor.cancel();
+    _headerFocus.dispose();
+    _bodyFocus.dispose();
     super.dispose();
   }
 
@@ -154,7 +159,7 @@ class _MotionDisclosureState extends State<MotionDisclosure> {
                 padding: inline
                     ? const EdgeInsets.only(top: 4)
                     : const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                child: widget.body,
+                child: FocusScope(node: _bodyFocus, child: widget.body),
               )
             : null,
         builder: (context, progress, body) {
@@ -175,6 +180,7 @@ class _MotionDisclosureState extends State<MotionDisclosure> {
                   button: true,
                   expanded: _expanded,
                   child: InkWell(
+                    focusNode: _headerFocus,
                     onTap: _toggle,
                     borderRadius: radius,
                     overlayColor: WidgetStateProperty.resolveWith((states) {

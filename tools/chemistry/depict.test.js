@@ -19,6 +19,54 @@ test('distinguishes aryl-amine chain length and rejects direct anhydride formati
   assert.deepEqual(checks, [true, false, false, true, false]);
 });
 
+test('checks claimed and unexplained ring changes in consecutive reaction graphs', () => {
+  const acyclic = 'CCOC(=O)C(C)(CCCC(=O)OCC)C(=O)OCC';
+  const cyclohexanone = 'CC1CCCCC1=O';
+  const verdicts = JSON.parse(globalThis.hexaRouteStepChecks([
+    ['ring_closure', 'CCOC(=O)CC(=O)OCC.ClCCCCl.CI', acyclic],
+    ['hydrolysis_without_ring_formation', acyclic, cyclohexanone],
+    ['ring_closure', 'CCOC(=O)CC(=O)OCC.ClCCCCl', 'CCOC(=O)C1(CCC1)C(=O)OCC'],
+    ['ring_opening', 'c1ccccc1[Mg]Br.C1CO1', 'OCCc1ccccc1'],
+    ['ring_opening', 'C1CO1', 'CC1CO1'],
+    ['hydrolysis_without_ring_formation', 'CCOC(=O)C1CCCCC1=O', 'O=C1CCCCC1'],
+  ]));
+  assert.deepEqual(verdicts, [false, false, true, true, false, true]);
+});
+
+test('checks common direct oxidations and reductions and a lactone/anhydride conflict', () => {
+  const allylicAlcohol = 'OC1(C2C=CCCC2)C=CCC1';
+  const ketonitrile = 'N#CC1CCCCC1=O';
+  const verdicts = JSON.parse(globalThis.hexaRouteStepChecks([
+    ['pcc_alcohol_oxidation', allylicAlcohol, 'O=C1C=CCC1C2C=CCCC2'],
+    ['pcc_alcohol_oxidation', allylicAlcohol, 'O=C1C=C(C2C=CCCC2)CC1'],
+    ['pcc_alcohol_oxidation', 'CC(C)(C)O', 'CC(C)=O'],
+    ['pcc_alcohol_oxidation', 'OCCc1ccccc1', 'O=CCc1ccccc1'],
+    ['nitrile_hydride_reduction', ketonitrile, 'OC1CCCCC1CO'],
+    ['nitrile_hydride_reduction', ketonitrile, 'OC1CCCCC1CN'],
+    ['nitrile_hydride_reduction', 'N#CCC', 'CCCN'],
+    ['nitrile_hydride_reduction', 'CC(=O)C#N', 'CC(O)CN'],
+    ['lactonization_anhydride_conflict', 'O=C(O)C(CCO)C(=O)O', 'O=C1CCC(=O)O1'],
+    ['lactonization_anhydride_conflict', 'O=C(O)CCCO', 'O=C1CCCO1'],
+  ]));
+  assert.deepEqual(verdicts, [false, true, false, true, false, true, true, true, false, null]);
+});
+
+test('checks the independently transcribed feeds for worksheet 18 and 22', () => {
+  const lactone = 'O=C1CCCO1.c1ccccc1[Mg]Br';
+  const benzylation = 'CC(=O)CC(=O)OCC.BrCc1ccccc1';
+  const ester = 'CCOC(=O)C(Cc1ccccc1)C(C)=O';
+  const verdicts = JSON.parse(globalThis.hexaRouteStepChecks([
+    ['blank_lactone_phenylgrignard', lactone, 'c1ccccc1C(O)(CCCO)c1ccccc1'],
+    ['blank_lactone_phenylgrignard', lactone, 'OCCC(O)(c1ccccc1)c1ccccc1'],
+    ['blank_lactone_phenylgrignard', 'O=C1CCCCO1.c1ccccc1[Mg]Br', 'OCCCC(O)(c1ccccc1)c1ccccc1'],
+    ['blank_acetoacetate_benzylation', benzylation, ester],
+    ['blank_acetoacetate_benzylation', benzylation, 'CCOC(=O)CC(=O)CCc1ccccc1'],
+    ['blank_acetoacetate_hydrolysis', ester, 'CC(=O)CCc1ccccc1'],
+    ['blank_acetoacetate_hydrolysis', ester, 'O=CCCc1ccccc1'],
+  ]));
+  assert.deepEqual(verdicts, [true, false, null, true, false, true, false]);
+});
+
 test('sketch export preserves connected graphs, unresolved stereo and specified E/Z and tetrahedral stereo', () => {
   const cases = [
     'c1ccccc1', 'C[C@H](O)CC', 'C[C@@H](O)CC', 'CC(O)CC',

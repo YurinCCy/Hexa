@@ -51,6 +51,8 @@ class StructureEditor extends StatefulWidget {
 }
 
 class _StructureEditorState extends State<StructureEditor> {
+  String? _sketchDraft;
+  String? _sketchSource;
   static const _previewLabel = 'SMILES 预览结构';
 
   late final _input = TextEditingController(text: widget.initial);
@@ -134,12 +136,19 @@ class _StructureEditorState extends State<StructureEditor> {
   Future<void> _openSketch() async {
     if (!HexaMotion.canOpenRoute(context)) return;
     FocusScope.of(context).unfocus();
+    final initial = _input.text.trim();
+    if (initial != _sketchSource) _sketchDraft = null;
+    _sketchSource = initial;
     final smiles = await Navigator.of(context).push<String>(
       MotionPageRoute<String>(
         reduced: HexaMotion.reduced(context),
         builder: (_) => SketchPage(
           draw: widget.draw,
-          initial: _input.text.trim(),
+          initial: initial,
+          initialDraft: _sketchDraft,
+          onDraftChanged: (draft) {
+            if (mounted) _sketchDraft = draft;
+          },
           scope: widget.instructions,
           source: _source,
           confirmLabel: widget.confirmLabel,

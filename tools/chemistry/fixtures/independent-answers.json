@@ -1,0 +1,118 @@
+{
+  "source": "自编对照题，参考依据逐题列出。结构由 OpenChemLib 校验。正式模型答案须独立人工评分。",
+  "cases": [
+    {
+      "id":"sn2-inversion", "kind":"亲核取代",
+      "standardizedQuestion":"(S)-2-溴丁烷在促进 SN2 的条件下被 OH⁻ 单步取代。写产物绝对构型、电子箭头的起点和终点，并解释构型变化。",
+      "expectedSmiles":["CC[C@@H](C)O"],
+      "criteria":{"product":"生成 (R)-2-丁醇。","configurations":"明确 R，说明背面进攻导致反转。","mechanism":"同时成键与断键，无独立碳正离子。","arrowStart":"氢氧根氧孤对与 C–Br σ 键分别供电子。","arrowEnd":"分别指向与 Br 相连的碳和 Br。"},
+      "references":["https://openstax.org/books/organic-chemistry/pages/11-2-the-sn2-reaction"]
+    },
+    {
+      "id":"e2-cyclohexane", "kind":"消除",
+      "standardizedQuestion":"比较顺式和反式 1-溴-4-叔丁基环己烷在强碱作用下发生 E2 的有利椅式构象。哪个更快，为什么？",
+      "criteria":{"reactionType":"使用 E2 的反式二轴几何条件。","stereoselectivity":"叔丁基优先赤道，顺式异构体有利构象中 Br 轴向，反式需翻环使叔丁基轴向，故顺式较快。"},
+      "references":["https://openstax.org/books/organic-chemistry/pages/11-9-the-e2-reaction-and-cyclohexane-conformation"]
+    },
+    {
+      "id":"alkene-anti-addition", "kind":"烯烃加成",
+      "standardizedQuestion":"反式-2-丁烯与 Br₂ 在非亲核溶剂中加成。判断产物绝对构型、是否外消旋，并指出关键中间体。",
+      "expectedSmiles":["C[C@H](Br)[C@H](Br)C"],
+      "criteria":{"product":"形成内消旋 2,3-二溴丁烷。","intermediate":"三元溴鎓离子。","stereoselectivity":"反式加成，产物有内部对称性，给同一个内消旋体。","configurations":"2R,3S 与等价编号的 2S,3R 指同一个产物。"},
+      "references":["https://openstax.org/books/organic-chemistry/pages/8-2-halogenation-of-alkenes-addition-of-x2"]
+    },
+    {
+      "id":"alkyne-cis-hexene", "kind":"炔烃加成",
+      "standardizedQuestion":"3-己炔用 H₂ 和 Lindlar 催化剂处理。给出主要有机产物、E/Z 及选择性原因。",
+      "expectedSmiles":["CC/C=C\\CC"],
+      "criteria":{"product":"3-己烯。","stereoselectivity":"催化表面同面加氢且选择性停在烯烃。","configurations":"Z。"},
+      "references":["https://openstax.org/books/organic-chemistry/pages/9-5-reduction-of-alkynes"]
+    },
+    {
+      "id":"eas-acetophenone", "kind":"芳香亲电取代",
+      "standardizedQuestion":"苯乙酮在常规硝化条件下主要得到哪个单硝化产物？说明定位原因。",
+      "expectedSmiles":["CC(=O)c1cccc([N+](=O)[O-])c1"],
+      "criteria":{"product":"间硝基苯乙酮。","reactionType":"芳香亲电取代。","regioselectivity":"乙酰基通过羰基碳连苯环，吸电子并使邻／对位进攻的 σ 络合物更不利。"},
+      "references":["https://openstax.org/books/organic-chemistry/pages/16-4-substituent-effects-in-electrophilic-substitutions"]
+    },
+    {
+      "id":"carbonyl-hydride", "kind":"羰基化学",
+      "standardizedQuestion":"3-戊酮经硼氢化钠还原，再水处理。写主要产物及加氢后、质子化前有机片段的形式电荷，并说明羰基加成的电子方向。",
+      "expectedSmiles":["CCC(O)CC"],
+      "criteria":{"product":"3-戊醇。","intermediate":"四面体烷氧基片段，质子化前有机氧带负电荷，可为硼酸酯配位形态。","arrowStart":"B–H 键和羰基 π 键。","arrowEnd":"分别指向羰基碳和羰基氧。"},
+      "references":["https://openstax.org/books/organic-chemistry/pages/19-7-nucleophilic-addition-of-hydride-and-grignard-reagents-alcohol-formation"]
+    },
+    {
+      "id":"grignard-methyl-benzoate", "kind":"格氏试剂反应",
+      "standardizedQuestion":"苯甲酸甲酯以过量乙基溴化镁反应，然后酸性处理。给出主要产物与第一次加成后的关键有机中间体。",
+      "expectedSmiles":["CCC(O)(CC)c1ccccc1"],
+      "criteria":{"product":"羟基碳连接苯基和两个乙基。","intermediate":"第一次四面体中间体消除甲氧基产生 PhCOCH₂CH₃，后者继续加成。","condition":"保留过量和反应后酸化的顺序。"},
+      "references":["https://openstax.org/books/organic-chemistry/pages/21-6-chemistry-of-esters"]
+    },
+    {
+      "id":"epoxide-methoxide", "kind":"醇、醚及环氧化物",
+      "standardizedQuestion":"无酸条件下用甲氧基负离子开环外消旋 1,2-环氧丙烷，随后水处理。判断被进攻的碳，并给出主要醚醇产物。",
+      "expectedSmiles":["COCC(C)O"],
+      "criteria":{"product":"CH₃OCH₂CH(OH)CH₃。","condition":"分析的是碱性亲核开环。","regioselectivity":"以末端一级碳为进攻位点。"},
+      "references":["https://openstax.org/books/organic-chemistry/pages/18-5-reactions-of-epoxides-ring-opening"]
+    },
+    {
+      "id":"ester-saponification", "kind":"羧酸及其衍生物",
+      "standardizedQuestion":"丙酸乙酯在 NaOH 水溶液中皂化，未进行酸化。写出两个有机产物，保留形式电荷。",
+      "expectedSmiles":["CCC(=O)[O-]","CCO"],
+      "alternativeSmiles":[["CCC(=O)[O-].[Na+]","CCO"]],
+      "unorderedSmiles":true,
+      "criteria":{"product":"丙酸根（可带 Na⁺）和乙醇。","condition":"碱性终点为羧酸根。","reactionType":"酯的亲核酰基取代及酸碱过程。"},
+      "references":["https://openstax.org/books/organic-chemistry/pages/21-6-chemistry-of-esters"]
+    },
+    {
+      "id":"enolate-kinetic", "kind":"烯醇及烯醇负离子",
+      "standardizedQuestion":"2-甲基环己酮加到过量 LDA/THF 中，−78 °C 快速形成动力学烯醇负离子。哪个 α 位被优先去质子化？写 O⁻ 形式，并解释。",
+      "expectedSmiles":["CC1CCCC=C1[O-]"],
+      "criteria":{"product":"双键连羰基碳和原未取代的 α 碳，氧保留负电荷。","condition":"低温、强位阻碱及快速生成所对应的动力学控制。","regioselectivity":"较少位阻的 α 位优先。"},
+      "references":["https://openstax.org/books/organic-chemistry/pages/22-5-reactivity-of-enolate-ions"]
+    },
+    {
+      "id":"aldol-cold-propanal", "kind":"缩合反应",
+      "standardizedQuestion":"两分子丙醛在低温稀碱下做自羟醛反应，要求写脱水前的加成产物，构型未指定。说明新 C–C 键从何而来。",
+      "expectedSmiles":["CCC(O)C(C)C=O"],
+      "criteria":{"product":"3-羟基-2-甲基戊醛。","condition":"停在 β-羟基醛。","mechanism":"供体烯醇负离子的 α 碳进攻受体醛羰基碳。"},
+      "references":["https://openstax.org/books/organic-chemistry/pages/23-1-carbonyl-condensations-the-aldol-reaction"]
+    },
+    {
+      "id":"pinacol-rearrangement", "kind":"重排反应",
+      "standardizedQuestion":"2,3-二甲基丁烷-2,3-二醇在酸性下转化为酮。写净产物，注明迁移基团和重排时两支电子箭头的方向。",
+      "expectedSmiles":["CC(=O)C(C)(C)C"],
+      "criteria":{"product":"频哪酮，可注明同时失去水。","reactionType":"频哪醇重排。","arrowStart":"迁移甲基原 C–C 键、保留的羟基氧孤对分别供电子。","arrowEnd":"分别在甲基与缺电子碳之间成键，在保留羟基的碳与其氧之间形成 π 键。"},
+      "references":["https://openstax.org/books/organic-chemistry/pages/17-additional-problems"]
+    },
+    {
+      "id":"oxidation-primary-alcohol", "kind":"氧化还原",
+      "standardizedQuestion":"1-戊醇分别用 PCC（无水条件）和过量 Jones 试剂处理。按此顺序给主要有机产物，并解释为何止于不同氧化态。",
+      "expectedSmiles":["CCCCC=O","CCCCC(=O)O"],
+      "criteria":{"product":"顺序为戊醛、戊酸。","condition":"区分无水 PCC 与含水酸性 Jones 氧化。","chemoselectivity":"含水条件下醛水合后可进一步氧化。"},
+      "references":["https://openstax.org/books/organic-chemistry/pages/17-7-oxidation-of-alcohols"]
+    },
+    {
+      "id":"three-carbon-synthesis", "kind":"多步有机合成",
+      "standardizedQuestion":"从 1-溴丙烷和任意不超过两碳的其他有机原料出发，设计得到 1-戊醇的路线。指出两个新增碳的来源和必要的后处理。",
+      "expectedSmiles":["CCCCCO"],
+      "criteria":{"route":"例如制备丙基格氏试剂，与环氧乙烷开环，最后酸性处理；接受化学可行的合规替代方案。","constraints":"所选额外碳源均不超过两碳，并解释两个新碳的来源。","condition":"格氏试剂形成和加成保持无水，之后才能水解。"},
+      "references":["https://openstax.org/books/organic-chemistry/pages/18-5-reactions-of-epoxides-ring-opening"]
+    },
+    {
+      "id":"retro-secondary-alcohol", "kind":"逆合成分析",
+      "standardizedQuestion":"为 1-苯基丙-1-醇提出两种不同的 C–C 逆合成断键。各给出羰基底物、格氏试剂和正向后处理。构型未指定。",
+      "expectedSmiles":["CCC(O)c1ccccc1"],
+      "criteria":{"route":"苯甲醛＋乙基格氏试剂，以及丙醛＋苯基格氏试剂；两条都给水解或酸性后处理。","constraints":"两条断键分别切断羟基碳与乙基、与芳基间的键。","stereoselectivity":"常规非手性条件可形成外消旋产物。"},
+      "references":["https://openstax.org/books/organic-chemistry/pages/19-7-nucleophilic-addition-of-hydride-and-grignard-reagents-alcohol-formation"]
+    },
+    {
+      "id":"ester-nmr", "kind":"核磁与结构推断",
+      "standardizedQuestion":"某酯的分子式为 C₄H₈O₂。¹H NMR 约为 δ 1.25（t，3H）、2.05（s，3H）、4.12（q，2H）。提出结构并逐峰归属。",
+      "expectedSmiles":["CC(=O)OCC"],
+      "criteria":{"product":"乙酸乙酯。","constraints":"4.12 为 OCH₂，1.25 为同一乙基的 CH₃，2.05 为羰基相邻的乙酰 CH₃，积分和裂分一致。"},
+      "references":["https://openstax.org/books/organic-chemistry/pages/21-10-spectroscopy-of-carboxylic-acid-derivatives"]
+    }
+  ]
+}

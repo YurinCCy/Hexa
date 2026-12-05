@@ -1807,13 +1807,21 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Widget _tabs() => NavigationBar(
-    height: 60,
-    backgroundColor: Theme.of(context).colorScheme.surface,
+    height: 60 + (MediaQuery.textScalerOf(context).scale(12) - 12).clamp(0, 22),
+    animationDuration: HexaMotion.duration(context, HexaMotion.micro),
     selectedIndex: _tab,
     onDestinationSelected: _selectTab,
     destinations: const [
-      NavigationDestination(icon: Icon(Icons.chat_bubble_outline), label: '问答'),
-      NavigationDestination(icon: Icon(Icons.edit_outlined), label: '绘图'),
+      NavigationDestination(
+        icon: Icon(Icons.chat_bubble_outline),
+        selectedIcon: Icon(Icons.chat_bubble),
+        label: '问答',
+      ),
+      NavigationDestination(
+        icon: Icon(Icons.edit_outlined),
+        selectedIcon: Icon(Icons.edit),
+        label: '绘图',
+      ),
     ],
   );
 
@@ -2691,8 +2699,9 @@ class _AssistantReply extends StatelessWidget {
   Iterable<Widget> _content(
     String text,
     SynthesisRoute? route,
-    List<MoleculeStructure> molecules,
-  ) sync* {
+    List<MoleculeStructure> molecules, {
+    List<String?> blankNotes = const [],
+  }) sync* {
     if (route != null) {
       yield SynthesisRouteView(
         route: route,
@@ -2705,6 +2714,12 @@ class _AssistantReply extends StatelessWidget {
         molecules: molecules,
         drawMolecules: drawMolecules,
         annotate: annotate,
+      );
+    }
+    for (final (index, note) in blankNotes.indexed) {
+      yield Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Text('第 ${index + 1} 空 · ${note ?? '结构已核对'}'),
       );
     }
     if (text.isNotEmpty) {
@@ -2816,6 +2831,7 @@ class _AssistantReply extends StatelessWidget {
                           answer.text,
                           answer.route,
                           answer.molecules,
+                          blankNotes: answer.blankNotes,
                         ),
                         if (answer.electronArrows.isNotEmpty)
                           _ElectronTransfers(arrows: answer.electronArrows),
@@ -2912,7 +2928,12 @@ class _AssistantReply extends StatelessWidget {
                 ),
               ),
             if (!answer.needsRouteReview) ...[
-              ..._content(answer.text, answer.route, answer.molecules),
+              ..._content(
+                answer.text,
+                answer.route,
+                answer.molecules,
+                blankNotes: answer.blankNotes,
+              ),
               if (answer.electronArrows.isNotEmpty)
                 _ElectronTransfers(arrows: answer.electronArrows),
               ..._recalculationActions(answer.label, firstReady),

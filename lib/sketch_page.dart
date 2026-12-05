@@ -28,6 +28,8 @@ class SketchPage extends StatefulWidget {
     super.key,
     required this.draw,
     this.initial,
+    this.initialDraft,
+    this.onDraftChanged,
     this.scope,
     this.source,
     this.confirmLabel,
@@ -37,6 +39,8 @@ class SketchPage extends StatefulWidget {
 
   final DrawMolecules draw;
   final String? initial;
+  final String? initialDraft;
+  final ValueChanged<String>? onDraftChanged;
   final String? scope;
   final Future<Uint8List>? source;
   final String? confirmLabel;
@@ -51,7 +55,7 @@ class _SketchPageState extends State<SketchPage> {
   static const _asset = 'assets/chemistry/sketch.html';
   static const _engineError = '绘图画布暂不可用，请重试。';
   WebViewController? _controller;
-  String? _drawingDraft;
+  late String? _drawingDraft = widget.initialDraft;
   String? _message;
   SketchTool _activeTool = SketchTool.bond;
   bool _opened = false;
@@ -89,6 +93,7 @@ class _SketchPageState extends State<SketchPage> {
             return;
           }
           _drawingDraft = event.message;
+          widget.onDraftChanged?.call(event.message);
         },
       );
       await controller.setNavigationDelegate(
@@ -170,9 +175,10 @@ class _SketchPageState extends State<SketchPage> {
 
   Future<void> _importSmiles() async {
     var draft = '';
-    final smiles = await showDialog<String>(
+    final smiles = await showMotionDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: const Text('导入 SMILES'),
         content: TextField(
           autofocus: true,
@@ -223,6 +229,7 @@ class _SketchPageState extends State<SketchPage> {
   };
 
   Future<void> _preview() async {
+    if (!_ready || _busy || !HexaMotion.canOpenRoute(context)) return;
     setState(() => _previewing = true);
     try {
       await _operate(_showPreview);
@@ -253,7 +260,7 @@ class _SketchPageState extends State<SketchPage> {
     };
     if (!mounted) return;
     final comparing = initial != null && initial.isNotEmpty;
-    final role = await showDialog<SketchQuestionRole>(
+    final role = await showMotionDialog<SketchQuestionRole>(
       context: context,
       builder: (dialog) => AlertDialog(
         title: const Text('结构预览'),
@@ -403,6 +410,7 @@ class _SketchPageState extends State<SketchPage> {
   );
 
   void _showReference(Future<Uint8List> source) {
+    if (!HexaMotion.canOpenRoute(context)) return;
     Navigator.of(context).push<void>(
       MotionPageRoute<void>(
         reduced: HexaMotion.reduced(context),
@@ -436,7 +444,11 @@ class _SketchPageState extends State<SketchPage> {
     );
   }
 
-  Widget _drawingArea(BuildContext context, {required bool disabled}) {
+  Widget _drawingArea(
+    BuildContext context, {
+    required bool disabled,
+    required bool compact,
+  }) {
     final colors = Theme.of(context).colorScheme;
     final selectTool = disabled ? null : _selectTool;
     return Material(
@@ -500,7 +512,7 @@ class _SketchPageState extends State<SketchPage> {
                 ],
               ),
             ),
-            if (_ready) ...[
+            if (_ready && !compact) ...[
               const Divider(height: 1),
               Padding(
                 padding: const EdgeInsets.symmetric(
@@ -527,6 +539,7 @@ class _SketchPageState extends State<SketchPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final disabled = !_ready || _busy;
+    final compact = MediaQuery.sizeOf(context).height < 460;
     return Scaffold(
       appBar: AppBar(
         title: const Text('绘图'),
@@ -537,8 +550,13 @@ class _SketchPageState extends State<SketchPage> {
               isSelected: _referenceVisible,
               onPressed: _busy
                   ? null
-                  : () =>
-                        setState(() => _referenceVisible = !_referenceVisible),
+                  : () {
+                      if (compact) {
+                        _showReference(widget.source!);
+                      } else {
+                        setState(() => _referenceVisible = !_referenceVisible);
+                      }
+                    },
               icon: const Icon(Icons.image_outlined),
               selectedIcon: const Icon(Icons.image),
             ),
@@ -563,17 +581,33 @@ class _SketchPageState extends State<SketchPage> {
                   if (widget.scope case final scope?)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),
-                      child: Text(scope, style: theme.textTheme.labelLarge),
+                      child: Tooltip(
+                        message: scope,
+                        excludeFromSemantics: true,
+                        child: Text(
+                          scope,
+                          style: theme.textTheme.labelLarge,
+                          maxLines: compact ? 1 : 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
                     ),
-                  if (_referenceVisible && widget.source != null)
+                  if (!compact && _referenceVisible && widget.source != null)
                     _referencePreview(widget.source!),
                   Expanded(
                     flex: 3,
-                    child: _drawingArea(context, disabled: disabled),
+                    child: _drawingArea(
+                      context,
+                      disabled: disabled,
+                      compact: compact,
+                    ),
                   ),
                   const SizedBox(height: 8),
                   if (_message case final message? when _ready)
-                    Semantics(liveRegion: true, child: Text(message)),
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(message, maxLines: compact ? 2 : null),
+                    ),
                   Align(
                     alignment: AlignmentDirectional.centerEnd,
                     child: FilledButton.tonalIcon(

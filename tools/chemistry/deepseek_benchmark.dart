@@ -1,11 +1,17 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hexa/attachment_vision.dart';
+import 'package:hexa/chat_attachment.dart';
 import 'package:hexa/deepseek.dart';
-import 'package:hexa/molecule_renderer.dart' show RouteMoleculeIssue;
+import 'package:hexa/molecule_renderer.dart'
+    show MoleculeRenderer, RouteMoleculeIssue;
+import 'package:http/http.dart' as http;
 
 const _enabled = bool.fromEnvironment('HEXA_RUN_LIVE_BENCHMARK');
+const _paired = bool.fromEnvironment('HEXA_RUN_PAIRED_COMPARISON');
 const _usagePattern =
     r'^answer(?:_retry)? prompt_tokens=(\d+) completion_tokens=(\d+)$';
 
@@ -26,6 +32,13 @@ Future<List<Object?>> _chemistryCheck(
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'Run A through Hexa and retain the exact initial answer request for direct comparisons',
+    _compareWithApplication,
+    skip: !_paired,
+    timeout: const Timeout(Duration(minutes: 30)),
+  );
   test(
     'Compare DeepSeek modes on the fixed organic chemistry text set',
     () async {
@@ -131,4 +144,336 @@ void main() {
     skip: !_enabled,
     timeout: const Timeout(Duration(minutes: 50)),
   );
+}
+
+Future<void> _compareWithApplication() async {
+  final env = Platform.environment;
+  final key = env['DEEPSEEK_API_KEY']?.trim();
+  final path = env['HEXA_COMPARISON_CASES'];
+  final cap = int.tryParse(env['HEXA_COMPARISON_A_MAX_REQUESTS'] ?? '');
+  if (key == null || key.isEmpty || path == null || cap == null || cap < 1) {
+    fail(
+      'Set the API credential, fixture manifest and maximum A-group HTTP requests.',
+    );
+  }
+  final manifest = jsonDecode(await File(path).readAsString()) as Map;
+  final selected = env['HEXA_COMPARISON_IDS']?.split(',');
+  final cases = (manifest['cases'] as List)
+      .cast<Map<String, dynamic>>()
+      .where((item) => selected == null || selected.contains(item['id']))
+      .toList();
+  if (selected != null && selected.length != cases.length) {
+    fail('Unknown or duplicated comparison case ID.');
+  }
+  if (cases.isEmpty ||
+      cases.any(
+        (item) =>
+            (item['question'] ?? item['standardizedQuestion']) is! String ||
+            (item['image'] != null && item['question'] is! String),
+      )) {
+    fail(
+      'Each A-group fixture needs a question and an optional local image path.',
+    );
+  }
+  final save = env['HEXA_COMPARISON_SAVE_ANSWERS'] == '1';
+  final base =
+      'build/chemistry/paired-${DateTime.now().millisecondsSinceEpoch}';
+  final output = File('$base-A.json');
+  await output.parent.create(recursive: true);
+  expect(await _chemistryCheck('hexaMoleculeIds', ['CCO']), [isA<String>()]);
+  var calls = 0;
+  final results = <Map<String, Object?>>[];
+  final pairedCases = <Map<String, Object?>>[];
+  for (final item in cases) {
+    Map<String, Object?>? baseline;
+    final events = <String>[];
+    final requests = <Map<String, Object?>>[];
+    var stage = 'upload';
+    final client = DeepSeekClient(
+      createClient: () => _ComparisonTransport(
+        (request) {
+          if (calls >= cap) {
+            throw StateError('A-group API request limit reached');
+          }
+          calls++;
+          final record = <String, Object?>{'stage': stage};
+          if (request is http.Request &&
+              request.url.path == '/chat/completions') {
+            final body = (jsonDecode(request.body) as Map)
+                .cast<String, Object?>();
+            if (stage == 'answer') baseline ??= body;
+            record['expectsJson'] = true;
+            for (final field in [
+              'model',
+              'thinking',
+              'reasoning_effort',
+              'max_tokens',
+              'stream',
+              'response_format',
+            ]) {
+              if (body[field] case final Object value) record[field] = value;
+            }
+          }
+          requests.add(record);
+          return record;
+        },
+        saveAnswers: save,
+        key: key,
+      ),
+      onDiagnostic: (event) {
+        events.add(event);
+        if (event.endsWith(' started')) stage = event.split(' ').first;
+      },
+      identifyMolecules: (smiles) async =>
+          (await _chemistryCheck('hexaMoleculeIds', smiles)).cast<String?>(),
+      inspectStructure: (smiles) async => MoleculeRenderer.readStructureFacts(
+        (await _chemistryCheck('hexaMoleculeFacts', [smiles])).single,
+      ),
+      alignAbsoluteStereo: (smiles, configuration) async =>
+          (await _chemistryCheck('hexaAlignAbsoluteStereo', [
+                smiles,
+                configuration,
+              ])).single
+              as String?,
+      checkRouteMolecules: (smiles) async => [
+        for (final result in await _chemistryCheck(
+          'hexaRouteMoleculeIssues',
+          smiles,
+        ))
+          if (result == null)
+            null
+          else
+            RouteMoleculeIssue.fromJson(result) ??
+                RouteMoleculeIssue.unsupported,
+      ],
+      checkRouteStructures: (steps) async =>
+          (await _chemistryCheck('hexaRouteStepChecks', [
+            for (final (kind, start, target) in steps) [kind, start, target],
+          ])).cast<bool?>(),
+    );
+    final watch = Stopwatch()..start();
+    ChatMessage? response;
+    String? failure;
+    try {
+      final files = <DraftAttachment>[
+        if (item['image'] case final String image)
+          await DraftAttachment.read(XFile(image)),
+      ];
+      final attachments = [
+        for (final file in files)
+          await client.upload(apiKey: key, attachment: file),
+      ];
+      response = await client.answer(
+        apiKey: key,
+        stream: true,
+        messages: [
+          ChatMessage(
+            ChatRole.user,
+            (item['question'] ?? item['standardizedQuestion']) as String,
+            attachments: attachments,
+          ),
+        ],
+        imageViews: await prepareAttachmentViews(files, uploaded: attachments),
+      );
+    } catch (error) {
+      failure = error.runtimeType.toString();
+    }
+    results.add({
+      'id': item['id'],
+      'group': 'A',
+      'repetition': 1,
+      'events': events,
+      'requests': requests.length,
+      'calls': requests,
+      'milliseconds': watch.elapsedMilliseconds,
+      'failure': ?failure,
+      if (save && response != null)
+        'response': jsonDecode(
+          _redact(response.toJson()['content']! as String, key),
+        ),
+    });
+    pairedCases.add({
+      'id': item['id'],
+      'baselineRequest': ?baseline,
+      'standardizedQuestion': item['standardizedQuestion'],
+      'standardizedHistory': item['standardizedHistory'],
+      'inputTokenEstimate': item['inputTokenEstimate'],
+    });
+    await output.writeAsString(
+      const JsonEncoder.withIndent('  ')
+          .convert({'source': 'liveApplication', 'results': results}),
+    );
+  }
+  final groups = env['HEXA_COMPARISON_GROUPS'];
+  if (groups == null) return;
+  final runDirect = env['HEXA_RUN_DIRECT_COMPARISON'] == '1';
+  final process = await Process.start('node', [
+    'tools/chemistry/compare-models.mjs',
+    '--cases',
+    '-',
+    '--groups',
+    groups,
+    '--repeats',
+    env['HEXA_COMPARISON_REPEATS'] ?? '1',
+    if (runDirect) ...[
+      '--execute',
+      '--out',
+      '$base-direct.json',
+      '--max-requests',
+      env['HEXA_COMPARISON_DIRECT_MAX_REQUESTS'] ?? '0',
+      '--max-estimated-usd',
+      env['HEXA_COMPARISON_DIRECT_MAX_ESTIMATED_USD'] ?? '0',
+      if (save) '--save-answers',
+    ],
+  ]);
+  final stdout = utf8.decoder.bind(process.stdout).join();
+  final stderr = utf8.decoder.bind(process.stderr).join();
+  process.stdin.write(jsonEncode({'cases': pairedCases}));
+  await process.stdin.close();
+  final status = await process.exitCode;
+  await File('$base-plan.json').writeAsString(await stdout);
+  final error = await stderr;
+  if (status != 0) fail('Direct comparison failed: $error');
+}
+
+String _redact(String content, String key) => content
+    .replaceAll(key, '[redacted]')
+    .replaceAll(
+      RegExp(r'\b(?:file-api-|sk-)[\w-]+|data:image/[^\s"`]+'),
+      '[redacted]',
+    );
+
+class _ComparisonTransport extends http.BaseClient {
+  _ComparisonTransport(
+    this.onStart, {
+    required this.saveAnswers,
+    required this.key,
+  });
+
+  final Map<String, Object?> Function(http.BaseRequest) onStart;
+  final bool saveAnswers;
+  final String key;
+  final _delegate = http.Client();
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final record = onStart(request);
+    final stopwatch = Stopwatch()..start();
+    request.followRedirects = false;
+    try {
+      final response = await _delegate.send(request);
+      record['status'] = response.statusCode;
+      final collect =
+          response.statusCode == 200 && request.url.path == '/chat/completions';
+      final stream =
+          response.headers['content-type']?.contains('text/event-stream') ??
+          false;
+      return http.StreamedResponse(
+        _observe(
+          response.stream,
+          record,
+          stopwatch,
+          collect: collect,
+          stream: stream,
+        ),
+        response.statusCode,
+        headers: response.headers,
+      );
+    } catch (error) {
+      record['failure'] = error.runtimeType.toString();
+      record['milliseconds'] = stopwatch.elapsedMilliseconds;
+      rethrow;
+    }
+  }
+
+  Stream<List<int>> _observe(
+    Stream<List<int>> input,
+    Map<String, Object?> record,
+    Stopwatch stopwatch, {
+    required bool collect,
+    required bool stream,
+  }) async* {
+    final bytes = <int>[];
+    try {
+      await for (final chunk in input) {
+        if (collect) bytes.addAll(chunk);
+        yield chunk;
+      }
+    } finally {
+      record['milliseconds'] = stopwatch.elapsedMilliseconds;
+      if (collect) {
+        _readReply(utf8.decode(bytes, allowMalformed: true), stream, record);
+      }
+    }
+  }
+
+  void _readReply(String raw, bool stream, Map<String, Object?> record) {
+    final content = StringBuffer();
+    final lines = stream
+        ? const LineSplitter()
+              .convert(raw)
+              .where((line) => line.startsWith('data:'))
+              .map((line) => line.substring(5).trim())
+        : [raw];
+    for (final line in lines) {
+      if (line == '[DONE]') break;
+      try {
+        final payload = jsonDecode(line);
+        if (payload case {'usage': final Map usage}) {
+          for (final field in [
+            'prompt_tokens',
+            'completion_tokens',
+            'total_tokens',
+            'prompt_cache_hit_tokens',
+          ]) {
+            if (usage[field] case final int count) record[field] = count;
+          }
+          if (usage['completion_tokens_details'] case {
+            'reasoning_tokens': final int count,
+          }) {
+            record['reasoning_tokens'] = count;
+            if (usage['completion_tokens'] case final int completion) {
+              final details = usage['completion_tokens_details'] as Map;
+              final safety = details['safety_tokens'];
+              if (safety == null || safety is int) {
+                final visible = completion - count - (safety as int? ?? 0);
+                if (visible >= 0) record['finalTokens'] = visible;
+              }
+            }
+          }
+        }
+        if (payload case {'choices': [final Map choice, ...]}) {
+          if (choice['finish_reason'] case final String reason
+              when const {
+                'stop',
+                'length',
+                'aborted',
+                'content_filter',
+                'insufficient_system_resource',
+                'tool_calls',
+              }.contains(reason)) {
+            record['finish'] = reason;
+          }
+          if (choice[stream ? 'delta' : 'message'] case {
+            'content': final String delta,
+          }) {
+            content.write(delta);
+          }
+        }
+      } on FormatException {
+        record['malformedEnvelope'] = true;
+      }
+    }
+    final finalAnswer = content.toString();
+    record['contentChars'] = finalAnswer.trim().length;
+    try {
+      record['jsonParsed'] = jsonDecode(finalAnswer) is Map;
+    } on FormatException {
+      record['jsonParsed'] = false;
+    }
+    if (saveAnswers) record['finalAnswer'] = _redact(finalAnswer, key);
+  }
+
+  @override
+  void close() => _delegate.close();
 }

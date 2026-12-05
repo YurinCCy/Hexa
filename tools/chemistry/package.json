@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "esbuild depict.js sketch.js --bundle --minify --format=iife --legal-comments=eof --outdir=../../assets/chemistry",
-    "test": "node --test depict.test.js"
+    "test": "node --test depict.test.js comparison.test.mjs"
   },
   "dependencies": {
     "openchemlib": "9.26.0"

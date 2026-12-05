@@ -182,34 +182,36 @@ class MoleculeRenderer {
       'hexaMoleculeFacts(${jsonEncode(smiles)})',
       1,
     );
-    return switch (results.single) {
-      {
-        'aromaticRings': final int aromaticRings,
-        'bromine': final int bromine,
-        'chlorine': final int chlorine,
-        'carbonCount': final int carbonCount,
-        'ketoneBranchDistance': final int? ketoneBranchDistance,
-        'singleRingSize': final int? singleRingSize,
-        'acyclicHydrocarbon': final bool acyclicHydrocarbon,
-        'complexRings': final bool complexRings,
-        'stereoCenters': final int stereoCenters,
-        'stereo': final List stereo,
-      } =>
-        (
-          aromaticRings: aromaticRings,
-          bromine: bromine,
-          chlorine: chlorine,
-          carbonCount: carbonCount,
-          ketoneBranchDistance: ketoneBranchDistance,
-          singleRingSize: singleRingSize,
-          acyclicHydrocarbon: acyclicHydrocarbon,
-          complexRings: complexRings,
-          stereoCenters: stereoCenters,
-          stereo: stereo.whereType<String>().toList(),
-        ),
-      _ => null,
-    };
+    return readStructureFacts(results.single);
   }
+
+  static StructureFacts? readStructureFacts(Object? value) => switch (value) {
+    {
+      'aromaticRings': final int aromaticRings,
+      'bromine': final int bromine,
+      'chlorine': final int chlorine,
+      'carbonCount': final int carbonCount,
+      'ketoneBranchDistance': final int? ketoneBranchDistance,
+      'singleRingSize': final int? singleRingSize,
+      'acyclicHydrocarbon': final bool acyclicHydrocarbon,
+      'complexRings': final bool complexRings,
+      'stereoCenters': final int stereoCenters,
+      'stereo': final List stereo,
+    } =>
+      (
+        aromaticRings: aromaticRings,
+        bromine: bromine,
+        chlorine: chlorine,
+        carbonCount: carbonCount,
+        ketoneBranchDistance: ketoneBranchDistance,
+        singleRingSize: singleRingSize,
+        acyclicHydrocarbon: acyclicHydrocarbon,
+        complexRings: complexRings,
+        stereoCenters: stereoCenters,
+        stereo: stereo.whereType<String>().toList(),
+      ),
+    _ => null,
+  };
 
   Future<String?> alignAbsoluteStereo(
     String smiles,

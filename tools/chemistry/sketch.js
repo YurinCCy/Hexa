@@ -30,6 +30,20 @@ editor.setOnChangeListener((event) => {
   draftTimer = setTimeout(saveDraft, 100);
 });
 
+// CanvasEditor tracks one drawing pointer and listens for pointerup on the
+// document. An interrupted touch must release that pointer as well.
+editorRoot.addEventListener('pointercancel', (event) => {
+  if (!event.isPrimary) return;
+  event.composedPath()[0].dispatchEvent(new PointerEvent('pointerup', {
+    pointerId: event.pointerId,
+    clientX: event.clientX,
+    clientY: event.clientY,
+    button: 0,
+    bubbles: true,
+    composed: true,
+  }));
+}, true);
+
 globalThis.hexaSketch = {
   selectTool(slot) {
     selectTool(slot);
@@ -37,8 +51,8 @@ globalThis.hexaSketch = {
   },
   load({ smiles, draft }) {
     try {
-      if (draft) {
-        editor.setMolecule(restoreSketchDraft(JSON.parse(draft)));
+      if (draft != null) {
+        editor.setMolecule(draft === '' ? new Molecule(0, 0) : restoreSketchDraft(JSON.parse(draft)));
       } else if (smiles) {
         if (!/^[!-~]{1,400}$/.test(smiles)) return JSON.stringify({ issue: 'invalid' });
         const molecule = Molecule.fromSmiles(smiles);

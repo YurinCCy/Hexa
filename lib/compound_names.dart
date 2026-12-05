@@ -11,6 +11,10 @@ const knownCompounds = <String, String>{
   '乙炔': 'C#C',
   '丙炔': 'CC#C',
   '环戊烷': 'C1CCCC1',
+  '环戊-2-烯-1-酮': 'O=C1C=CCC1',
+  '2-环戊烯酮': 'O=C1C=CCC1',
+  '环戊烯酮': 'O=C1C=CCC1',
+  'cyclopent-2-en-1-one': 'O=C1C=CCC1',
   '环己烷': 'C1CCCCC1',
   '环己烯': 'C1=CCCCC1',
   '苯': 'c1ccccc1',
@@ -58,6 +62,34 @@ const knownCompounds = <String, String>{
   '四氢呋喃': 'C1CCOC1',
   '氯乙烷': 'CCCl',
   '溴乙烷': 'CCBr',
+  '2-溴乙醇': 'OCCBr',
+  '1,2-二氯乙烷': 'ClCCCl',
+  '二氯乙烷(1,2)': 'ClCCCl',
+  '1,2-dichloroethane': 'ClCCCl',
+  '1,1-二氯乙烷': 'CC(Cl)Cl',
+  '1,3-二氯丙烷': 'ClCCCCl',
+  '二氯丙烷(1,3)': 'ClCCCCl',
+  '1,3-dichloropropane': 'ClCCCCl',
+  '1,2-二氯丙烷': 'CC(Cl)CCl',
+  '1,2-dichloropropane': 'CC(Cl)CCl',
+  '氯乙酸': 'ClCC(=O)O',
+  '2-氯乙酸': 'ClCC(=O)O',
+  '溴乙酸': 'BrCC(=O)O',
+  '2-溴乙酸': 'BrCC(=O)O',
+  '碘乙酸': 'ICC(=O)O',
+  '溴乙酸乙酯': 'BrCC(=O)OCC',
+  '2-溴乙酸乙酯': 'BrCC(=O)OCC',
+  '氯乙酸乙酯': 'ClCC(=O)OCC',
+  '碘乙酸乙酯': 'ICC(=O)OCC',
+  'ethylbromoacetate': 'BrCC(=O)OCC',
+  'ethylchloroacetate': 'ClCC(=O)OCC',
+  '环氧乙烷': 'C1CO1',
+  '氧化乙烯': 'C1CO1',
+  '甲胺': 'CN',
+  '甲胺(ch3nh2)': 'CN',
+  '碘甲烷': 'CI',
+  '苄溴': 'BrCc1ccccc1',
+  '溴化苄': 'BrCc1ccccc1',
   '邻二甲苯': 'Cc1ccccc1C',
   '间二甲苯': 'Cc1cc(C)ccc1',
   '对二甲苯': 'Cc1ccc(C)cc1',
@@ -72,6 +104,11 @@ const knownCompounds = <String, String>{
 String normalizeCompoundName(String value) => value
     .replaceAll(RegExp(r'\s+'), '')
     .replaceAll(RegExp(r'[－–—]'), '-')
+    .replaceAll('，', ',')
+    .replaceAllMapped(
+      RegExp(r'[０-９]'),
+      (match) => String.fromCharCode(match[0]!.codeUnitAt(0) - 0xfee0),
+    )
     .replaceAll('（', '(')
     .replaceAll('）', ')')
     .toLowerCase();

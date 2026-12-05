@@ -78,6 +78,11 @@ ThemeData hexaTheme(
     iconButtonTheme: IconButtonThemeData(
       style: IconButton.styleFrom(animationDuration: controlMotion),
     ),
+    navigationBarTheme: NavigationBarThemeData(
+      backgroundColor: colors.surfaceContainerLow,
+      indicatorColor: colors.primaryContainer,
+      elevation: 0,
+    ),
     listTileTheme: ListTileThemeData(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
     ),

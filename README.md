@@ -2,6 +2,8 @@
 
 Hexa 是面向 Android 和 iOS 的中文有机化学问答 App。
 
+开发协作者可从[当前进度与交接清单](docs/handoff.md)查看待办优先级、复现命令和发布验收条件。
+
 ## 运行
 
 连接 Android 设备或启动模拟器，然后运行 `flutter run`。构建和调试 iOS 需要 macOS 和 Xcode。

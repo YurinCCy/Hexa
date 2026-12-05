@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import 'hexa_motion.dart';
+
 // Slot numbers belong to the bundled OpenChemLib 9.26.0 editor.
 enum SketchTool {
   select(2, '选择', icon: Icons.gesture_outlined, hint: '点按原子或键，从空白处拖动可圈选。'),
@@ -127,37 +129,41 @@ class SketchShortcuts extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      return SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minWidth: constraints.maxWidth),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                for (final tool in _shortcuts)
-                  Tooltip(
-                    message: tool.label,
-                    excludeFromSemantics: true,
-                    child: Semantics(
-                      selected: tool.isAction ? null : active == tool,
-                      child: TextButton(
-                        onPressed: onSelect == null
-                            ? null
-                            : () => onSelect!(tool),
-                        style: _toolStyle(context, selected: active == tool),
-                        child: _ToolFace(
-                          glyph: _ToolGlyph(tool),
-                          label: tool.label,
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
+      final tools = [
+        for (final tool in _shortcuts)
+          Tooltip(
+            message: tool.label,
+            excludeFromSemantics: true,
+            child: Semantics(
+              selected: tool.isAction ? null : active == tool,
+              child: TextButton(
+                onPressed: onSelect == null ? null : () => onSelect!(tool),
+                style: _toolStyle(context, selected: active == tool),
+                child: _ToolFace(glyph: _ToolGlyph(tool), label: tool.label),
+              ),
             ),
           ),
-        ),
+      ];
+      final textWidth = 2 * MediaQuery.textScalerOf(context).scale(12) + 12;
+      final minWidth = 6 * textWidth.clamp(48, double.infinity) + 4;
+      final shortScreen = MediaQuery.sizeOf(context).height < 460;
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+        child: constraints.maxWidth >= minWidth
+            ? Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: tools,
+              )
+            : shortScreen
+            ? SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(children: tools),
+              )
+            : Wrap(
+                alignment: WrapAlignment.spaceEvenly,
+                runSpacing: 4,
+                children: tools,
+              ),
       );
     },
   );
@@ -188,8 +194,11 @@ class SketchToolRail extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(bottom: 4),
               child: PopupMenuButton<SketchTool>(
-                tooltip: group.label,
+                tooltip: group.tools.contains(active)
+                    ? '${group.label} · 当前${active.label}'
+                    : group.label,
                 enabled: onSelect != null,
+                popUpAnimationStyle: HexaMotion.menuStyle(context),
                 onSelected: onSelect,
                 position: PopupMenuPosition.under,
                 offset: Offset(width - 8, -48),
@@ -261,7 +270,7 @@ class SketchToolRail extends StatelessWidget {
 ButtonStyle _toolStyle(BuildContext context, {required bool selected}) {
   final colors = Theme.of(context).colorScheme;
   return TextButton.styleFrom(
-    minimumSize: const Size(46, 52),
+    minimumSize: const Size(48, 52),
     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
     foregroundColor: selected

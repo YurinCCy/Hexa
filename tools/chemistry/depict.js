@@ -195,6 +195,88 @@ function sameGraphWithoutStereo(left, right) {
   return first.getIDCode() === second.getIDCode();
 }
 
+function hydrideNitrileReductionMatches(substrate, product) {
+  const nitriles = fragmentMatches(substrate, '[#6]-[CX2]#[NX1]');
+  if (nitriles.length !== 1 || product.getFragments().length !== 1) return null;
+  const [, carbon, nitrogen] = nitriles[0];
+  const carbonyls = [];
+  for (let atom = 0; atom < substrate.getAllAtoms(); atom++) {
+    const element = substrate.getAtomicNo(atom);
+    if (substrate.getAtomCharge(atom) !== 0) return null;
+    if (element === 6 || element === 1 || atom === nitrogen) continue;
+    if (element !== 8 || substrate.getConnAtoms(atom) !== 1) return null;
+    if (substrate.getConnBondOrder(atom, 0) === 2) {
+      const center = substrate.getConnAtom(atom, 0);
+      for (let i = 0; i < substrate.getConnAtoms(center); i++) {
+        const neighbor = substrate.getConnAtom(center, i);
+        if (neighbor !== atom && substrate.getAtomicNo(neighbor) !== 6) return null;
+      }
+      carbonyls.push(substrate.getBond(atom, center));
+    }
+  }
+  const expected = substrate.getCompactCopy();
+  const cnBond = substrate.getBond(carbon, nitrogen);
+  expected.setBondType(cnBond, Molecule.cBondTypeSingle);
+  if (sameGraphWithoutStereo(expected, product)) return true;
+  for (const bond of carbonyls) expected.setBondType(bond, Molecule.cBondTypeSingle);
+  if (sameGraphWithoutStereo(expected, product)) return true;
+  // Multiple reducible carbonyls can introduce selectivity not resolved here.
+  return carbonyls.length <= 1 ? false : null;
+}
+
+function pccAlcoholOxidationMatches(substrate, product) {
+  const alcohols = fragmentMatches(substrate, '[CX4]-[OX2H1]');
+  if (alcohols.length !== 1 || product.getFragments().length !== 1) return null;
+  const [[center, oxygen]] = alcohols;
+  const coBond = substrate.getBond(center, oxygen);
+  if (substrate.getAllHydrogens(center) > 0) {
+    const expected = substrate.getCompactCopy();
+    expected.setBondType(coBond, Molecule.cBondTypeDouble);
+    return sameGraphWithoutStereo(expected, product);
+  }
+  // Tertiary allylic alcohols can undergo oxidative transposition. The
+  // alkene moves toward the original alcohol and the oxygen moves away.
+  for (const [first, , middle, end] of fragmentMatches(
+    substrate, '[CX4](-[OX2H1])-[CX3]=[CX3]',
+  )) {
+    if (first !== center || substrate.getAllHydrogens(end) === 0) continue;
+    const expected = substrate.getCompactCopy();
+    expected.setBondType(substrate.getBond(middle, end), Molecule.cBondTypeSingle);
+    expected.setBondType(substrate.getBond(center, middle), Molecule.cBondTypeDouble);
+    const centerEnd = expected.getBondAtom(0, coBond) === center ? 0 : 1;
+    expected.setBondAtom(centerEnd, coBond, end);
+    expected.setBondType(coBond, Molecule.cBondTypeDouble);
+    if (sameGraphWithoutStereo(expected, product)) return true;
+  }
+  return false;
+}
+
+function cycleRank(molecule) {
+  return molecule.getAllBonds() - molecule.getAllAtoms() + molecule.getFragments().length;
+}
+
+function matchesReactants(reactants, ...smiles) {
+  const actual = reactants.getFragments().map((part) => part.getIDCode()).sort();
+  const expected = smiles.map((value) => Molecule.fromSmiles(value).getIDCode()).sort();
+  return actual.length === expected.length && actual.every((id, index) => id === expected[index]);
+}
+
+function worksheetProductCheck(kind, reactants, product) {
+  if (kind === 'blank_lactone_phenylgrignard') {
+    if (!matchesReactants(reactants, 'O=C1OCCC1', '[Mg](Br)c1ccccc1')) return null;
+    return product.getIDCode() === Molecule.fromSmiles('OCCCC(O)(c1ccccc1)c2ccccc2').getIDCode();
+  }
+  if (kind === 'blank_acetoacetate_benzylation') {
+    if (!matchesReactants(reactants, 'CCOC(=O)CC(C)=O', 'BrCc1ccccc1')) return null;
+    return product.getIDCode() === Molecule.fromSmiles('CCOC(=O)C(Cc1ccccc1)C(C)=O').getIDCode();
+  }
+  if (kind === 'blank_acetoacetate_hydrolysis') {
+    if (!matchesReactants(reactants, 'CCOC(=O)C(Cc1ccccc1)C(C)=O')) return null;
+    return ethylEsterDecarboxylationMatches(reactants, product);
+  }
+  return null;
+}
+
 function betaKetoAcidDecarboxylationMatches(substrate, product) {
   const acids = new Map();
   for (const [ketone, , , acid, oxygen, hydroxyl] of fragmentMatches(
@@ -313,18 +395,20 @@ function isAcylCarbon(molecule, atom) {
   return false;
 }
 
-function cyclicAnhydridePossible(substrate, product) {
+function hasCyclicAnhydride(product) {
   product.ensureHelperArrays(Molecule.cHelperRings);
-  let ringAnhydride = false;
   for (let atom = 0; atom < product.getAllAtoms(); atom++) {
     if (product.getAtomicNo(atom) !== 8 || !product.isRingAtom(atom) ||
         product.getConnAtoms(atom) !== 2) continue;
     if ([0, 1].every((index) => isAcylCarbon(product, product.getConnAtom(atom, index)))) {
-      ringAnhydride = true;
-      break;
+      return true;
     }
   }
-  if (!ringAnhydride) return null;
+  return false;
+}
+
+function cyclicAnhydridePossible(substrate, product) {
+  if (!hasCyclicAnhydride(product)) return null;
   let acylSites = 0;
   for (let atom = 0; atom < substrate.getAllAtoms(); atom++) {
     if (!isAcylCarbon(substrate, atom)) continue;
@@ -345,18 +429,32 @@ globalThis.hexaRouteStepChecks = (steps) => JSON.stringify(steps.map(([kind, sou
     const substrate = parseMolecule(source);
     const product = parseMolecule(target);
     if (!substrate || !product) return null;
+    if (kind.startsWith('blank_')) return worksheetProductCheck(kind, substrate, product);
     if (kind.startsWith('aryl_nitrogen_bonds:')) {
       const distance = arylNitrogenDistance(substrate);
       return distance === null ? null : distance === Number(kind.split(':')[1]);
     }
     if (kind === 'two_ring_closures') {
-      const cycles = (molecule) =>
-        molecule.getAllBonds() - molecule.getAllAtoms() + molecule.getFragments().length;
-      return cycles(product) - cycles(substrate) >= 2;
+      return cycleRank(product) - cycleRank(substrate) >= 2;
+    }
+    if (kind === 'ring_closure') {
+      return cycleRank(product) > cycleRank(substrate);
+    }
+    if (kind === 'ring_opening') {
+      const before = cycleRank(substrate);
+      return before === 0 ? null : cycleRank(product) < before;
+    }
+    if (kind === 'hydrolysis_without_ring_formation') {
+      return cycleRank(product) <= cycleRank(substrate);
+    }
+    if (kind === 'lactonization_anhydride_conflict') {
+      return hasCyclicAnhydride(product) ? false : null;
     }
     if (kind === 'same_graph_without_stereo') return sameGraphWithoutStereo(substrate, product);
     if (substrate.getFragments().length !== 1) return null;
     substrate.ensureHelperArrays(Molecule.cHelperRings);
+    if (kind === 'nitrile_hydride_reduction') return hydrideNitrileReductionMatches(substrate, product);
+    if (kind === 'pcc_alcohol_oxidation') return pccAlcoholOxidationMatches(substrate, product);
     if (kind === 'cyclic_anhydride') return cyclicAnhydridePossible(substrate, product);
     if (kind === 'alkylation') return alkylationPreservesScaffold(substrate, product);
     if (kind === 'ester_decarboxylation') return ethylEsterDecarboxylationMatches(substrate, product);
