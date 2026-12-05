@@ -3737,6 +3737,313 @@ void main() {
       }
     },
   );
+
+  test('Holds P0 route failures while keeping matching controls and repair binding', () async {
+    const enoate = 'O=C(OCC)C=C1CCCCC1';
+    const fakeDiol = 'OC1(CO)CCCCC1';
+    const dialdehyde = 'O=CCCCCC=O';
+    const wrongAldol = 'O=C1CCCC1CO';
+    const ring3 = 'C(CC1(C)CCCC(=O)C1)(=O)O';
+    const ring4 = 'C(CC1(C)CCC(=O)CC1)(=O)O';
+    final payloads = [
+      {
+        'questions': [
+          _question('1', enoate, [fakeDiol]),
+          _question('2', 'CC1(C)CCCCC1', [ring4]),
+          _question('3', dialdehyde, ['O=C1CCCC1Cc2ccccc2']),
+          _question('3b', dialdehyde, ['O=C1CCCC1Cc2ccccc2']),
+          _question('4', dialdehyde, ['O=CC1=CCCC1']),
+        ],
+      },
+      {
+        'answers': [
+          {
+            'label': '1',
+            'question_id': '1',
+            'synthesis': true,
+            'source_start': enoate,
+            'source_target': fakeDiol,
+            'route': {
+              'start': {'name': '不饱和酯', 'smiles': enoate},
+              'steps': [
+                {
+                  'reaction': '还原',
+                  'reagents': 'LiAlH₄',
+                  'product': {'name': '邻二醇', 'smiles': fakeDiol},
+                },
+              ],
+            },
+          },
+          _routeAnswer('2', 'CC1(C)CCCCC1', ring4, id: '2'),
+          {
+            'label': '3',
+            'question_id': '3',
+            'synthesis': true,
+            'source_start': dialdehyde,
+            'source_target': 'O=C1CCCC1Cc2ccccc2',
+            'route': {
+              'start': {'name': '己二醛', 'smiles': dialdehyde},
+              'steps': [
+                {
+                  'reaction': '分子内羟醛反应',
+                  'reagents': 'NaOH',
+                  'product': {'name': '羟甲基环戊酮', 'smiles': wrongAldol},
+                },
+                {
+                  'reaction': '烷基化',
+                  'reagents': 'BrCc1ccccc1',
+                  'product': {'name': '苄基环戊酮', 'smiles': 'O=C1CCCC1Cc2ccccc2'},
+                },
+              ],
+            },
+          },
+          {
+            'label': '3b',
+            'question_id': '4',
+            'synthesis': true,
+            'source_start': dialdehyde,
+            'source_target': 'O=C1CCCC1Cc2ccccc2',
+            'route': {
+              'start': {'name': '己二醛', 'smiles': dialdehyde},
+              'steps': [
+                {
+                  'reaction': '缩合制备',
+                  'reagents': 'NaOH',
+                  'product': {'name': '羟甲基环戊酮', 'smiles': wrongAldol},
+                },
+                {
+                  'reaction': '烷基化',
+                  'reagents': 'BrCc1ccccc1',
+                  'product': {'name': '苄基环戊酮', 'smiles': 'O=C1CCCC1Cc2ccccc2'},
+                },
+              ],
+            },
+          },
+          {
+            'label': '4',
+            'question_id': '5',
+            'synthesis': true,
+            'source_start': dialdehyde,
+            'source_target': 'O=CC1=CCCC1',
+            'route': {
+              'start': {'name': '己二醛', 'smiles': dialdehyde},
+              'steps': [
+                {
+                  'reaction': '分子内羟醛缩合',
+                  'reagents': 'NaOH',
+                  'product': {'name': '环戊烯甲醛', 'smiles': 'O=CC1=CCCC1'},
+                },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        'checks': [
+          {'question_id': '2', 'target': {'ring_ketone_branch_bonds': 2}},
+          {'question_id': '5', 'target': {'ring_ketone_branch_bonds': 1}},
+        ],
+      },
+    ];
+    var calls = 0;
+    final observedChecks = <(String, String, String)>[];
+    final reply = await DeepSeekClient(
+      identifyMolecules: (smiles) async => smiles,
+      inspectStructure: (smiles) async => (
+        aromaticRings: 0,
+        bromine: 0,
+        chlorine: 0,
+        carbonCount: 9,
+        ketoneBranchDistance: null,
+        singleRingSize: null,
+        acyclicHydrocarbon: false,
+        complexRings: false,
+        stereoCenters: 0,
+        stereo: const <String>[],
+      ),
+      checkRouteStructures: (checks) async {
+        observedChecks.addAll(checks);
+        return [
+          for (final (kind, from, to) in checks)
+            switch (kind) {
+              'hydride_reduction' => false,
+              'intramolecular_aldol' => to == 'O=CC1=CCCC1',
+              'alkylation' => false,
+              'ring_ketone_branch_bonds:2' => from == ring3,
+              'ring_ketone_branch_bonds:1' => true,
+              _ => null,
+            },
+        ];
+      },
+      createClient: () => MockClient((request) async {
+        calls++;
+        final system =
+            (jsonDecode(request.body)['messages'] as List).first['content']
+                as String;
+        if (system.contains('本轮只记录原题题号')) {
+          return _reply(jsonEncode(payloads[0]));
+        }
+        if (system.contains('只观察原题图上的分子结构')) {
+          return _reply(jsonEncode(payloads[2]));
+        }
+        if (system.contains('只转写指定题目原图中的结构')) {
+          return _reply(jsonEncode({'structures': []}));
+        }
+        return _reply(jsonEncode(payloads[1]));
+      }),
+    ).answer(apiKey: 'fixture', messages: _worksheet());
+    expect(calls, greaterThanOrEqualTo(3));
+    expect(observedChecks.map((item) => item.$1), containsAll([
+      'hydride_reduction',
+      'intramolecular_aldol',
+      'alkylation',
+      'ring_ketone_branch_bonds:2',
+    ]));
+    expect(reply.answers.map((item) => item.hasDrawableRoute), [
+      false,
+      false,
+      false,
+      false,
+      true,
+    ]);
+    expect(reply.answers[0].routeNote, contains('引入了额外氧原子'));
+    expect(reply.answers[1].routeNote, contains('环上取代位次不符'));
+    expect(reply.answers[2].routeNote, contains('羟醛反应产物'));
+    expect(reply.answers[3].routeNote, contains('产物未保留前一步的反应骨架'));
+
+    // Repair keeps confirmed endpoints, question label and target ordinal bound.
+    var repairCalls = 0;
+    final repairReply = await DeepSeekClient(
+      identifyMolecules: (smiles) async => smiles,
+      createClient: () => MockClient((request) async {
+        repairCalls++;
+        final body = jsonDecode(request.body) as Map;
+        final sent = jsonEncode(body['messages']);
+        expect(sent, contains('file-api-fixture'));
+        if (repairCalls == 1) {
+          return _reply(jsonEncode({
+            'answers': [_routeAnswer('五、2（目标 1）', 'CC1(C)CCCCC1', ring3)],
+          }));
+        }
+        return _reply(jsonEncode({
+          'answers': [_routeAnswer('五、2（目标 2）', 'CC1(C)CCCCC1', ring3)],
+        }));
+      }),
+    ).repairWorksheet(
+      apiKey: 'fixture',
+      original: _worksheet().single,
+      correction: const WorksheetCorrection(
+        '五、2（目标 2）',
+        start: 'CC1(C)CCCCC1',
+        target: ring3,
+      ),
+    );
+    expect(repairCalls, 2);
+    expect(repairReply.answers.single.label, '五、2（目标 2）');
+    expect(repairReply.answers.single.route?.steps.last.product.smiles, ring3);
+  });
+
+  test('Holds P1 completion name, unexpanded group and prose conflicts while preserving valid slots', () async {
+    const lactam5 = 'NCC1CCC(=O)NC1';
+    const lactam5Chiral = 'NC[C@@H]1CCC(=O)NC1';
+    const benzylated = 'CCOC(=O)C(Cc1ccccc1)C(C)=O';
+    const phenylacetone = 'CC(=O)Cc1ccccc1';
+    final diagnostics = <String>[];
+    final reply = await DeepSeekClient(
+      onDiagnostic: diagnostics.add,
+      identifyMolecules: (smiles) async => [
+        for (final value in smiles)
+          value == 'OCCCC(O)(Ph)c1ccccc1' ? null : value,
+      ],
+      checkRouteStructures: (checks) async => [
+        for (final (kind, a, b) in checks)
+          if (kind == 'same_graph_without_stereo')
+            a == lactam5 && b == lactam5Chiral
+          else
+            null,
+      ],
+      createClient: () => MockClient((request) async {
+        final system = (jsonDecode(request.body)['messages'] as List).first['content'] as String;
+        if (system.contains('本轮只记录原题题号')) {
+          return _reply(jsonEncode({
+            'questions': [
+              {'label': '17a', 'kind': 'completion', 'blanks': 1},
+              {'label': '17b', 'kind': 'completion', 'blanks': 1},
+              {'label': '17c', 'kind': 'completion', 'blanks': 1},
+              {'label': '18', 'kind': 'completion', 'blanks': 1},
+              {'label': '22', 'kind': 'completion', 'blanks': 2},
+            ],
+          }));
+        }
+        if (system.contains('独立核对这些题号对应的反应')) {
+          return _reply(jsonEncode({
+            'checks': [
+              {'question_id': '1', 'blanks': [lactam5]},
+              {'question_id': '2', 'blanks': [lactam5]},
+              {'question_id': '3', 'blanks': [lactam5Chiral]},
+              {'question_id': '4', 'blanks': ['OCCCC(O)(c1ccccc1)c2ccccc2']},
+              {'question_id': '5', 'blanks': [benzylated, phenylacetone]},
+            ],
+          }));
+        }
+        return _reply(jsonEncode({
+          'answers': [
+            {
+              'label': '17a',
+              'question_id': '1',
+              'kind': 'completion',
+              'markdown': '产物为 5-(氨甲基)哌啶-2-酮。',
+              'molecules': [{'name': '4-(氨甲基)哌啶-2-酮', 'smiles': lactam5}],
+            },
+            {
+              'label': '17b',
+              'question_id': '2',
+              'kind': 'completion',
+              'markdown': '还原环化。',
+              'molecules': [{'name': '4-或6-(氨甲基)哌啶-2-酮', 'smiles': lactam5}],
+            },
+            {
+              'label': '17c',
+              'question_id': '3',
+              'kind': 'completion',
+              'markdown': '产物为 5-(氨甲基)哌啶-2-酮。',
+              'molecules': [{'name': '(a) 5-(氨甲基)哌啶-2-酮', 'smiles': lactam5Chiral}],
+            },
+            {
+              'label': '18',
+              'question_id': '4',
+              'kind': 'completion',
+              'markdown': '两个苯基连在同一碳上，产物为 1,1-二苯基-1,4-丁二醇。',
+              'molecules': [{'name': '1,1-二苯基-1,4-丁二醇', 'smiles': 'OCCCC(O)(Ph)c1ccccc1'}],
+            },
+            {
+              'label': '22',
+              'question_id': '5',
+              'kind': 'completion',
+              'markdown': '(a) 苄基化得到 2-苄基-3-氧代丁酸乙酯。\n(b) 脱羧得到 4-苯基-2-丁酮（苄基丙酮），同时释放乙醇。',
+              'molecules': [
+                {'name': '(a) 2-苄基-3-氧代丁酸乙酯', 'smiles': benzylated},
+                {'name': '(b) 产物', 'smiles': phenylacetone},
+              ],
+            },
+          ],
+        }));
+      }),
+    ).answer(apiKey: 'fixture', messages: _worksheet());
+    expect(diagnostics, contains('completion name_conflict'));
+    expect(diagnostics, contains('completion unexpanded_group'));
+    expect(diagnostics, contains('completion prose_conflict'));
+    expect(reply.answers[0].molecules, isEmpty);
+    expect(reply.answers[0].blankNotes.single, contains('名称与所画分子结构不一致'));
+    expect(reply.answers[1].molecules, isEmpty);
+    expect(reply.answers[1].blankNotes.single, contains('冲突位次'));
+    expect(reply.answers[2].molecules.single.smiles, lactam5Chiral);
+    expect(reply.answers[2].blankNotes, isEmpty);
+    expect(reply.answers[3].molecules, isEmpty);
+    expect(reply.answers[3].blankNotes.single, contains('未展开基团缩写'));
+    expect(reply.answers[4].molecules.map((m) => m.smiles), [benzylated]);
+    expect(reply.answers[4].blankNotes, [null, contains('解析文字给出的产物名称')]);
+  });
 }
 
 const _fixtureQuestion = {

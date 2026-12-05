@@ -446,3 +446,43 @@ test('canonical comparison detects misplaced branches and distinguishes stereois
   assert.notEqual(e, z);
   assert.equal(invalid, null);
 });
+
+test('checks cyclic ketone substituent distance, hydride hydration, aldol, and non-halide alkylation', () => {
+  const enoate = 'O=C(OCC)C=C1CCCCC1';
+  const adipaldehyde = 'O=CCCCCC=O';
+  const ringKetone3 = 'C(CC1(C)CCCC(=O)C1)(=O)O';
+  const ringKetone4 = 'C(CC1(C)CCC(=O)CC1)(=O)O';
+  assert.deepEqual(JSON.parse(globalThis.hexaRouteStepChecks([
+    ['ring_ketone_branch_bonds:2', ringKetone3, ringKetone3],
+    ['ring_ketone_branch_bonds:2', ringKetone4, ringKetone4],
+    ['ring_ketone_branch_bonds:3', ringKetone4, ringKetone4],
+    ['ring_ketone_branch_bonds:2', 'CC1CC(C)CC(=O)C1', 'CC1CC(C)CC(=O)C1'],
+    ['hydride_reduction', enoate, 'OC1(CO)CCCCC1'],
+    ['hydride_reduction', enoate, 'OCC=C1CCCCC1'],
+    ['hydride_reduction', enoate, 'OCCC1CCCCC1'],
+    ['hydride_reduction', 'C1=CCCCC1', 'OC1CCCCC1'],
+    ['hydride_reduction', 'CC(=O)CC(=O)OCC', 'CC(O)CC(=O)OCC'],
+    ['hydride_reduction', 'O=C1OC=CCC1', 'OCCCCCO'],
+    ['intramolecular_aldol', adipaldehyde, 'O=CC1CCCC1O'],
+    ['intramolecular_aldol', adipaldehyde, 'O=CC1=CCCC1'],
+    ['intramolecular_aldol', adipaldehyde, 'O=C1CCCC1CO'],
+    ['intramolecular_aldol', adipaldehyde, 'O=C1CCCC1'],
+    ['alkylation', 'O=C1CCCC1CO', 'O=C1CCCC1Cc1ccccc1'],
+    ['alkylation', 'O=C1CCCC1', 'O=C1CCCC1Cc1ccccc1'],
+  ])), [
+    true, false, true, null,
+    false, true, true, false, true, true,
+    true, true, false, false,
+    false, true,
+  ]);
+});
+
+test('rejects unexpanded organic abbreviations including bracketed element collisions', () => {
+  const inputs = ['OCCCC(O)(Ph)c1ccccc1', '[Ac]O', '[Ar]Br', '[Pr]OH', 'OCCCC(O)(c1ccccc1)c2ccccc2'];
+  assert.deepEqual(JSON.parse(globalThis.hexaMoleculeIds(inputs)).map(Boolean), [
+    false, false, false, false, true,
+  ]);
+  assert.deepEqual(JSON.parse(globalThis.hexaRouteMoleculeIssues(inputs)), [
+    'syntax', 'unsupported', 'unsupported', 'unsupported', null,
+  ]);
+});
