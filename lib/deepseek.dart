@@ -676,6 +676,7 @@ $_specifiedMaterialsRule
 另外逐字照抄每道题的原料短语到 material_clause。只截取「请以」之后和「合成」或「为主要原料」之前的原文，保留碳数范围。结构图在对应位置写【结构图】。无法定位或没读清的填 null。不要填写产品名称或推断出的物质。
 另填 total_carbons：只有在整张结构清晰且能逐点核对时，分别数环、主链、支链及羰基的全部碳原子，再合计。Ph 展开为 6 个碳，Et 为 2 个碳，羰基碳只数一次。若含螺环、三个及以上独立环、看不清或只给名称，填 null。
 对于含一个链上酮羰基、且链上恰有一个连着至少三个碳的饱和支化点的目标，沿键线数羰基碳与支化点之间隔了几根键，填 ketone_branch_bonds。直接相连为 1，隔一个碳为 2。只看实际线段，环上的拐点不作支化点。其他情况填 null。
+对于单环酮（环上恰有一个 C=O 酮羰基，且环上恰有一个连有支链或取代基的碳原子），沿环的较短一侧数酮羰基碳到该取代环碳隔了几根环键，填 ring_ketone_substituent_bonds（邻位/2 位为 1，间位/3 位为 2，对位/4 位为 3）；多环、多个取代环碳或看不清填 null。
 若完整结构恰有一个环且环闭合可见，数环上所有顶点（包括 O、N 等杂原子），记为 single_ring_size。没有单环、结构以文字给出、找不到对应位置或看不清时，相关字段填 null。只报告能从原图可靠数出的值。
 若目标图中清楚画出仅共享一个原子的螺环，或能分辨出三个及以上的独立环，complex_rings_visible 填 true；图中清楚没有这些特征填 false；看不清时填 null。
 $_visibleStereoFields
@@ -1065,6 +1066,205 @@ stereo_unclear 在看到楔键或构型标记但无法辨认时填 true；清晰
     return '反应推导暂待核对。';
   }
 
+  static final _unbracketedGroup = RegExp(
+    r'(?:TBDMS|COOEt|COOMe|COOH|Fmoc|CHO|OEt|OMe|OAc|OTs|OTf|TMS|TBS|Boc|Cbz|'
+    r'i-?Pr|t-?Bu|[ns]Bu|Ph|Et|Me|Pr|Bu|Ac|Ts|Ms|Tf|Bn|Bz)',
+  );
+  static final _slotPrefix = RegExp(
+    r'^(?:第\s*\d+\s*空\s*[·:：]?\s*|'
+    r'\d+\s*(?:产物|小题|题)?\s*(?:[（(]\s*[a-fA-F1-6]?\s*[)）]\s*)?[：:.、·]\s*|'
+    r'[（(]\s*[a-fA-F1-6]?\s*[)）]\s*[：:.、·]?\s*|'
+    r'(?:产物|主产物|主要产物|副产物|中间体|目标产物)\s*[：:]\s*)',
+  );
+  static final _formQualifier = RegExp(
+    r'^(?:烯醇式|酮式|顺式|反式|外消旋|外消旋体|主要产物|主产物|副产物|混合物|构型未定|rac|enol|keto)$',
+    caseSensitive: false,
+  );
+  static (String base, String note)? _splitTrailingParen(String text) {
+    if (!text.endsWith(')') && !text.endsWith('）')) return null;
+    var depth = 0;
+    for (var i = text.length - 1; i >= 0; i--) {
+      final ch = text[i];
+      if (ch == ')' || ch == '）') {
+        depth++;
+      } else if (ch == '(' || ch == '（') {
+        depth--;
+        if (depth == 0) {
+          final base = text.substring(0, i).trim();
+          final note = text.substring(i + 1, text.length - 1).trim();
+          if (note.length >= 2 && note.length <= 40) return (base, note);
+          return null;
+        }
+      }
+    }
+    return null;
+  }
+  static final _nameAlternatives = RegExp(r'\s*(?:/|／|\s或\s)\s*');
+  static final _parenthesizedText = RegExp(r'[（(][^()（）]*[)）]');
+  static final _topLevelLocants = RegExp(r'(?:^|[-,])([2-7])(?=[-,]|[^\d])');
+  static final _ringKetoneName = RegExp(r'环([戊己庚])酮$');
+  static final _lactamName = RegExp(
+    r'^([3-7])-\(?[氨氨基甲乙丙羟氯溴].*?(?:哌啶-2-酮|2-哌啶酮|吡咯烷-2-酮|2-吡咯烷酮)$',
+  );
+  static final _slotMarker = RegExp(
+    r'(?:[（(]\s*([a-fA-F])\s*[)）]|第\s*([1-6])\s*空)',
+  );
+  static final _productClaim = RegExp(
+    r'(?:得到?|生成|制得|即为?|为)\s*[「“]?',
+  );
+  static final _negativeContext = RegExp(
+    r'(?:不是|并非|而非|而不是|不同于|未生成|不会生成|不会得到|避免|副产物|原料)\s*$',
+  );
+
+  static String? _unexpandedSmilesGroup(String smiles) {
+    final withoutBrackets = smiles.replaceAll(RegExp(r'\[[^\]]*\]'), '');
+    return _unbracketedGroup.firstMatch(withoutBrackets)?.group(0);
+  }
+
+  static List<String> _extractDeclaredCompoundNames(String rawName) {
+    var trimmed = rawName.trim();
+    while (true) {
+      final stripped = trimmed.replaceFirst(_slotPrefix, '').trim();
+      if (stripped == trimmed) break;
+      trimmed = stripped;
+    }
+    if (trimmed.isEmpty) return const [];
+    final results = <String>[];
+    void collect(String part) {
+      var text = part.trim();
+      final trailing = _splitTrailingParen(text);
+      if (trailing != null) {
+        final (base, note) = trailing;
+        text = base;
+        if (note.isNotEmpty && !_formQualifier.hasMatch(note)) {
+          if (base.isNotEmpty) results.add(base);
+          results.add(note);
+          return;
+        }
+      }
+      if (text.isNotEmpty) results.add(text);
+    }
+
+    for (final alt in trimmed.split(_nameAlternatives)) {
+      collect(alt);
+    }
+    return results;
+  }
+
+  static List<int> _topLevelLocantsOf(String normalizedName) {
+    final withoutParens = normalizedName.replaceAll(_parenthesizedText, '');
+    return [
+      for (final match in _topLevelLocants.allMatches(withoutParens))
+        int.parse(match.group(1)!),
+    ];
+  }
+
+  static (String kind, int value)? _ringLocantConstraint(String normalized) {
+    final lactam = _lactamName.firstMatch(normalized);
+    if (lactam != null) {
+      final locant = int.parse(lactam.group(1)!);
+      return ('ring_lactam_locant:$locant', locant);
+    }
+    final ketone = _ringKetoneName.firstMatch(normalized);
+    if (ketone != null) {
+      final ringSize = switch (ketone.group(1)) {
+        '戊' => 5,
+        '己' => 6,
+        _ => 7,
+      };
+      final locants = _topLevelLocantsOf(normalized).toSet();
+      if (locants.length == 1) {
+        final pos = locants.single;
+        final dist = pos - 1;
+        final shortest = dist <= ringSize - dist ? dist : ringSize - dist;
+        if (shortest > 0) {
+          return ('ring_ketone_substituent_bonds:$shortest', pos);
+        }
+      }
+    }
+    return null;
+  }
+
+  static String? _slotTextSegment(String markdown, int index, int count) {
+    if (markdown.trim().isEmpty) return null;
+    if (count == 1) return markdown;
+    final letter = String.fromCharCode('a'.codeUnitAt(0) + index);
+    final markers = _slotMarker.allMatches(markdown).toList();
+    for (var i = 0; i < markers.length; i++) {
+      final m = markers[i];
+      final slot = (m.group(1)?.toLowerCase()) ??
+          switch (int.tryParse(m.group(2) ?? '')) {
+            final n? when n >= 1 && n <= 6 => String.fromCharCode(
+              'a'.codeUnitAt(0) + n - 1,
+            ),
+            _ => null,
+          };
+      if (slot == letter) {
+        final end = i + 1 < markers.length ? markers[i + 1].start : markdown.length;
+        return markdown.substring(m.start, end);
+      }
+    }
+    return null;
+  }
+
+  static final _sortedKnownCompounds =
+      knownCompounds.entries.toList()
+        ..sort((a, b) => b.key.length.compareTo(a.key.length));
+  static final _compoundPrefixChar = RegExp(r'[0-9a-zA-Z\u4e00-\u9fff\-]$');
+  static final _compoundSuffixChar = RegExp(
+    r'^[基酸醇酮醛酯胺醚苯环烷烯炔酚氯溴碘硝氨甲乙丙丁戊己庚]',
+  );
+
+  static List<(String raw, String smiles)> _extractTextProductCandidates(
+    String segment, {
+    required Set<String> excludedSmiles,
+  }) {
+    final normalizedSegment = normalizeCompoundName(segment);
+    final found = <(String, String)>[];
+    final covered = <(int, int)>[];
+    final seen = <String>{};
+    for (final entry in _sortedKnownCompounds) {
+      var offset = 0;
+      while (true) {
+        final idx = normalizedSegment.indexOf(entry.key, offset);
+        if (idx < 0) break;
+        final end = idx + entry.key.length;
+        offset = end;
+        if (covered.any((span) => idx >= span.$1 && end <= span.$2)) continue;
+        final before = normalizedSegment.substring(
+          idx > 24 ? idx - 24 : 0,
+          idx,
+        );
+        final after = normalizedSegment.substring(end);
+        if (_compoundSuffixChar.hasMatch(after)) continue;
+        final claimedByVerb = _productClaim.hasMatch(before);
+        final afterSlot = _slotMarker.hasMatch(before) && !before.contains('与');
+        if (claimedByVerb) {
+          final claimMatch = _productClaim.allMatches(before).last;
+          final tail = before.substring(claimMatch.end);
+          if (tail.isNotEmpty && _compoundPrefixChar.hasMatch(tail)) continue;
+        } else if (afterSlot) {
+          final slotMatch = _slotMarker.allMatches(before).last;
+          final tail = before
+              .substring(slotMatch.end)
+              .replaceFirst(RegExp(r'^[：:.、·\s]+'), '');
+          if (tail.isNotEmpty && _compoundPrefixChar.hasMatch(tail)) continue;
+        } else {
+          continue;
+        }
+        covered.add((idx, end));
+        if (excludedSmiles.contains(entry.value) ||
+            _negativeContext.hasMatch(before)) {
+          continue;
+        }
+        if (seen.add(entry.key)) {
+          found.add((entry.key, entry.value));
+        }
+      }
+    }
+    return found;
+  }
+
   Future<QuestionAnswer> _checkCompletion(
     _AttachmentQuestion question,
     QuestionAnswer answer,
@@ -1092,6 +1292,12 @@ stereo_unclear 在看到楔键或构型标记但无法辨认时填 true；清晰
         onDiagnostic?.call('completion rule_slots_mismatch');
       }
     }
+    final questionReactants = {
+      for (final m in question.startingMaterials) ?m.smiles,
+      for (final m in answer.sourceMaterials) ?m.smiles,
+      ?answer.sourceStart,
+      ?question.drawnStart,
+    };
     for (var index = 0; index < count; index++) {
       final molecule = ordered ? answer.molecules[index] : null;
       final current = molecule?.species.map((item) => item.smiles).toList();
@@ -1109,8 +1315,25 @@ stereo_unclear 在看到楔键或构型标记但无法辨认时填 true；清晰
       final read = answer.blankInputs?.length == count
           ? answer.blankInputs![index]
           : null;
+      final slotSegment = _slotTextSegment(answer.text, index, count);
+      final excluded = {
+        ...questionReactants,
+        if (printed is List) ...printed.map(WorksheetCorrection.readSmiles).nonNulls,
+        if (read is List) ...read.map(WorksheetCorrection.readSmiles).nonNulls,
+        ?previous,
+      };
       final issue = ordered
-          ? await _checkBlank(actual, reference, previous, rule, printed, read)
+          ? await _checkBlank(
+              actual,
+              reference,
+              previous,
+              rule,
+              printed,
+              read,
+              slotName: molecule?.name,
+              slotText: slotSegment,
+              excludedTextSmiles: excluded,
+            )
           : '作答的结构数量与题面空位数不符。';
       notes.add(issue);
       previous = issue == null ? actual : null;
@@ -1140,21 +1363,106 @@ stereo_unclear 在看到楔键或构型标记但无法辨认时填 true；清晰
     String? previous,
     Object? rule,
     Object? printed,
-    Object? read,
-  ) async {
+    Object? read, {
+    String? slotName,
+    String? slotText,
+    Set<String> excludedTextSmiles = const {},
+  }) async {
     String hold(String code, String message) {
       onDiagnostic?.call('completion $code');
       return message;
     }
 
     if (actual == null) return hold('candidate_missing', '模型未给出完整结构。');
+    if (_unexpandedSmilesGroup(actual) case final group?) {
+      return hold(
+        'unexpanded_group',
+        '作答 SMILES 含未展开的基团简写（$group），请改用完整原子连接。',
+      );
+    }
     final identify = identifyMolecules;
     if (identify == null) return hold('validator_unavailable', '本机结构校验暂不可用。');
     try {
+      final declaredNames = slotName == null
+          ? const <String>[]
+          : _extractDeclaredCompoundNames(slotName);
+      final normalizedNames = [
+        for (final raw in declaredNames)
+          (raw: raw, norm: normalizeCompoundName(raw)),
+      ];
+      final locantTags = <(String raw, String norm, String checkKind, int pos)>[
+        for (final entry in normalizedNames)
+          if (_ringLocantConstraint(entry.norm) case (final kind, final pos))
+            (entry.raw, entry.norm, kind, pos),
+      ];
+      if (locantTags.map((item) => item.$4).toSet().length > 1) {
+        return hold(
+          'name_conflict',
+          '同一空位给出了互相矛盾的取代位次名称（${declaredNames.join(' / ')}）。',
+        );
+      }
+      final knownDeclared = [
+        for (final entry in normalizedNames)
+          if (knownCompounds[entry.norm] case final expectedSmiles?)
+            (raw: entry.raw, smiles: expectedSmiles),
+      ];
+      final textClaims = slotText == null
+          ? const <(String, String)>[]
+          : _extractTextProductCandidates(
+              slotText,
+              excludedSmiles: excludedTextSmiles,
+            );
       final reference = WorksheetCorrection.readSmiles(referenceValue);
-      final ids = await identify([actual, ?reference]);
+      final extraInputs = [
+        for (final entry in knownDeclared) entry.smiles,
+        for (final (_, smiles) in textClaims) smiles,
+      ];
+      final ids = await identify([actual, ?reference, ...extraInputs]);
       if (ids.firstOrNull == null) {
         return hold('candidate_invalid', '作答 SMILES 未通过本机解析。');
+      }
+      final actualId = ids[0]!;
+      var cursor = reference == null ? 1 : 2;
+      final declaredIds = <String>{};
+      for (final entry in knownDeclared) {
+        final expectedId = cursor < ids.length ? ids[cursor++] : null;
+        if (expectedId == null) continue;
+        declaredIds.add(expectedId);
+        if (expectedId != actualId) {
+          return hold(
+            'name_structure_conflict',
+            '名称「${entry.raw}」与所给分子结构不一致。',
+          );
+        }
+      }
+      if (declaredIds.length > 1) {
+        return hold(
+          'name_conflict',
+          '同一空位给出了互相矛盾的化合物名称（${declaredNames.join(' / ')}）。',
+        );
+      }
+      final check = checkRouteStructures;
+      if (check != null && locantTags.isNotEmpty) {
+        final verdicts = await check([
+          for (final tag in locantTags) (tag.$3, actual, actual),
+        ]);
+        for (var i = 0; i < locantTags.length && i < verdicts.length; i++) {
+          if (verdicts[i] == false) {
+            return hold(
+              'name_structure_conflict',
+              '名称「${locantTags[i].$1}」标明的取代位次与所给分子结构不一致。',
+            );
+          }
+        }
+      }
+      for (final (rawTextName, _) in textClaims) {
+        final textId = cursor < ids.length ? ids[cursor++] : null;
+        if (textId != null && textId != actualId) {
+          return hold(
+            'text_structure_conflict',
+            '文字说明中的「$rawTextName」与所给分子结构不一致。',
+          );
+        }
       }
       if (printed is List && read is List && printed.length <= 6) {
         final expected = printed.map(WorksheetCorrection.readSmiles).toList();
@@ -1175,7 +1483,6 @@ stereo_unclear 在看到楔键或构型标记但无法辨认时填 true；清晰
             previous,
           _ => null,
         };
-        final check = checkRouteStructures;
         if (basis != null && check != null) {
           final verdict = (await check([('blank_$rule', basis, actual)]))
               .singleOrNull;
@@ -1200,10 +1507,10 @@ stereo_unclear 在看到楔键或构型标记但无法辨认时填 true；清晰
       if (referenceValue == null) {
         return hold('independent_product_missing', '独立读图暂未给出该空的结构。');
       }
-      if (ids.length != 2 || ids[1] == null) {
+      if (ids.length < 2 || ids[1] == null) {
         return hold('independent_product_invalid', '独立推导的 SMILES 未通过本机解析。');
       }
-      return ids[0] == ids[1]
+      return actualId == ids[1]
           ? null
           : hold('product_conflict', '两次推导的产物结构不同，本机规则暂无法判定。');
     } on ChatCancelled {
@@ -2017,6 +2324,17 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。未通过的检查：$no
                     '本轮只解清点记录列出的小题和目标。因其他小题不在作答范围，不要返回它们的答案、摘要或补充说明。',
                   if (attempt > 0 && disagreements.isNotEmpty)
                     '以下小题需要重新沿原图核对题型、结构和反应条件：${jsonEncode(disagreements)}。若仍无法确定，填空或机理用 structure_note，只有路线题用 route_note。',
+                  if (attempt > 0 &&
+                      questions.any(
+                        (item) =>
+                            item.kind == 'completion' &&
+                            missing.any(
+                              (label) =>
+                                  _questionKey(label) ==
+                                  _questionKey(item.label),
+                            ),
+                      ))
+                    '若为填空题，请保持印刷顺序并返回与 molecules 等长的 blank_inputs。',
                   if (scopedRetry) '只返回本次列出的待补小题。按原题号和目标序号定位。分别判断每个结构，保留实线楔键、虚线楔键和明确印出的 R/S 构型。',
                   if (useRetryDetails) '可用左右分栏逐一核对结构。',
                   if (attempt > 0)
@@ -2286,7 +2604,13 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。未通过的检查：$no
                 disagreements.remove(key);
                 best[key] = checked;
               } else if (previous == null || previous.routeNote.isNotEmpty) {
-                disagreements[key] = checked.routeNote;
+                final details = [
+                  for (final (i, note) in checked.blankNotes.indexed)
+                    if (note != null) '第 ${i + 1} 空：$note',
+                ].join('；');
+                disagreements[key] = details.isNotEmpty
+                    ? details
+                    : checked.routeNote;
                 if (previous == null ||
                     checked.molecules.length >= previous.molecules.length) {
                   best[key] = checked;
@@ -3370,6 +3694,7 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。未通过的检查：$no
     final rawRing = observation?['single_ring_size'];
     final rawBranchDistance = observation?['ketone_branch_bonds'];
     final arylNitrogenBonds = observation?['aryl_nitrogen_bonds'];
+    final ringKetoneBonds = observation?['ring_ketone_substituent_bonds'];
     final count = rawCount is int && rawCount >= 0 && rawCount <= 160
         ? rawCount
         : null;
@@ -3384,6 +3709,7 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。未通过的检查：$no
         count == null &&
         total == null &&
         ring == null &&
+        ringKetoneBonds == null &&
         stereo.labels.isEmpty &&
         !stereo.unclear &&
         !smiles.contains('@')) {
@@ -3433,6 +3759,23 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。未通过的检查：$no
         branchDistance != rawBranchDistance) {
       return '题图中的羰基碳距支化点 $rawBranchDistance 个键，当前转写为 $branchDistance 个键。请核对侧链连接位置。';
     }
+    if (check != null &&
+        ringKetoneBonds is int &&
+        ringKetoneBonds > 0 &&
+        ringKetoneBonds <= 6) {
+      try {
+        final matches = await check([
+          ('ring_ketone_substituent_bonds:$ringKetoneBonds', smiles, smiles),
+        ]);
+        if (matches.singleOrNull == false) {
+          return '独立读图数出$label的取代位置距环上酮羰基为 $ringKetoneBonds 根环键，当前结构的取代位次不符。';
+        }
+      } on ChatCancelled {
+        rethrow;
+      } catch (_) {
+        return '暂时无法核对$label环上酮羰基与取代基的位次。';
+      }
+    }
     final depicted = facts.singleRingSize;
     if (ring != null && facts.acyclicHydrocarbon) {
       return '题图中的$label有 $ring 元环，当前转写缺少闭环，请对照原图核对。';
@@ -3476,6 +3819,40 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。未通过的检查：$no
     }
     if (image && route.steps.last.product.species.length != 1) {
       return '路线终点包含多个结构，无法确认是否对应这个目标产物。';
+    }
+    if (answer.sourceTargetName case final targetName?) {
+      final productSmiles = route.steps.last.product.species.singleOrNull?.smiles;
+      if (productSmiles != null) {
+        final expected = knownCompounds[_stepMaterialName(targetName)];
+        final identify = identifyMolecules;
+        if (expected != null && identify != null) {
+          try {
+            final ids = await identify([productSmiles, expected]);
+            if (ids.length == 2 &&
+                ids[0] != null &&
+                ids[1] != null &&
+                ids[0] != ids[1]) {
+              return '目标产物名称「$targetName」与路线末端结构不一致，路线暂待核对。';
+            }
+          } on ChatCancelled {
+            rethrow;
+          } catch (_) {}
+        }
+        final constraint = _ringLocantConstraint(normalizeCompoundName(targetName));
+        final check = checkRouteStructures;
+        if (constraint != null && check != null) {
+          try {
+            final matches = await check([
+              (constraint.$1, productSmiles, productSmiles),
+            ]);
+            if (matches.singleOrNull == false) {
+              return '目标产物名称「$targetName」的取代位次与路线末端结构不一致，路线暂待核对。';
+            }
+          } on ChatCancelled {
+            rethrow;
+          } catch (_) {}
+        }
+      }
     }
     if (question.startingMaterials.length > 1 ||
         answer.sourceMaterials.length > 1 ||
@@ -4129,40 +4506,62 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。未通过的检查：$no
   Future<ChatMessage> _checkTextMoleculeConsistency(ChatMessage message) async {
     final identify = identifyMolecules;
     if (identify == null || message.molecules.isEmpty) return message;
-    final named = [
-      for (final (index, molecule) in message.molecules.indexed)
-        if (molecule.smiles case final smiles?)
-          if (knownCompounds[normalizeCompoundName(molecule.name)]
-              case final expected?)
-            (index, smiles, expected),
-    ];
-    if (named.isEmpty) {
-      onDiagnostic?.call('molecule_consistency no_comparable_reference');
-      return message;
-    }
-    final List<String?> ids;
-    try {
-      ids = await identify([
-        for (final (_, actual, expected) in named) ...[actual, expected],
-      ]);
-    } on ChatCancelled {
-      rethrow;
-    } catch (_) {
-      onDiagnostic?.call('molecule_consistency unavailable');
-      return message;
-    }
-    if (ids.length != named.length * 2) {
-      onDiagnostic?.call('molecule_consistency unavailable');
-      return message;
-    }
     final conflicts = <int>{};
+    final named = <(int, String, String)>[];
+    for (final (index, molecule) in message.molecules.indexed) {
+      final smiles = molecule.smiles;
+      if (smiles == null) continue;
+      if (_unexpandedSmilesGroup(smiles) != null) {
+        conflicts.add(index);
+        continue;
+      }
+      final declared = _extractDeclaredCompoundNames(molecule.name);
+      final normalized = [
+        for (final raw in declared) normalizeCompoundName(raw),
+      ];
+      final locants = {
+        for (final norm in normalized)
+          if (_ringLocantConstraint(norm) case (_, final pos)) pos,
+      };
+      if (locants.length > 1) {
+        conflicts.add(index);
+        continue;
+      }
+      for (final norm in normalized) {
+        if (knownCompounds[norm] case final expected?) {
+          named.add((index, smiles, expected));
+        }
+      }
+    }
     var compared = 0;
-    for (final (index, (slot, _, _)) in named.indexed) {
-      final actual = ids[index * 2];
-      final expected = ids[index * 2 + 1];
-      if (actual == null || expected == null) continue;
-      compared++;
-      if (actual != expected) conflicts.add(slot);
+    if (named.isEmpty) {
+      if (conflicts.isEmpty) {
+        onDiagnostic?.call('molecule_consistency no_comparable_reference');
+        return message;
+      }
+    } else {
+      final List<String?> ids;
+      try {
+        ids = await identify([
+          for (final (_, actual, expected) in named) ...[actual, expected],
+        ]);
+      } on ChatCancelled {
+        rethrow;
+      } catch (_) {
+        onDiagnostic?.call('molecule_consistency unavailable');
+        return message;
+      }
+      if (ids.length != named.length * 2) {
+        onDiagnostic?.call('molecule_consistency unavailable');
+        return message;
+      }
+      for (final (index, (slot, _, _)) in named.indexed) {
+        final actual = ids[index * 2];
+        final expected = ids[index * 2 + 1];
+        if (actual == null || expected == null) continue;
+        compared++;
+        if (actual != expected) conflicts.add(slot);
+      }
     }
     onDiagnostic?.call(
       'molecule_consistency compared=$compared conflicts=${conflicts.length}',
@@ -4284,6 +4683,24 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。未通过的检查：$no
   static final _separateAnhydrideFormation = RegExp(
     r'成酐|酐化|(?:再|随后)[^，。；\n]{0,12}酸酐',
   );
+  static final _hydrideHydration = RegExp(
+    r'(?:(?:双键|烯烃?|碳碳双键)\s*水合|(?:^|[^一二三四五六七八九十\d])水合(?:反应|加成)?(?![肼物])|\bhydrat(?:ion|e)\b)',
+    caseSensitive: false,
+  );
+  static final _hydrationCoReagent = RegExp(
+    r'BH[₃3]|B[₂2]H[₆6]|9-?BBN|Hg\(OAc\)[₂2]|乙酸汞|硼氢化|H[₂2]O[₂2]|过氧化氢',
+    caseSensitive: false,
+  );
+  static final _hydrideOxidant = RegExp(
+    r'PCC|mCPBA|过氧|O[₃3]|臭氧|KMnO[₄4]|OsO[₄4]|环氧化|氧化',
+    caseSensitive: false,
+  );
+  static final _aldol = RegExp(r'羟醛|醛醇|\baldol\b', caseSensitive: false);
+  static final _combinedAldol = RegExp(
+    r'还原|氢化|LiAlH[₄4]|NaBH[₄4]|氧化|Cannizzaro|歧化|再(?:经|进行)|一锅|串联',
+    caseSensitive: false,
+  );
+
   static final _combinedRedox = RegExp(
     r'随后(?:再)?(?:加成|水解|裂解|缩合|氧化|还原)|断链|缩合|一锅|串联',
   );
@@ -4319,6 +4736,12 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。未通过的检查：$no
       final reagents = '${step.reagents} ${step.conditions}';
       final combined = '${step.reaction} $reagents';
       final claims = '${step.reaction} ${described[index + 1] ?? ''}';
+      if ((_aluminumHydride.hasMatch(reagents) ||
+              _borohydride.hasMatch(reagents)) &&
+          _hydrideHydration.hasMatch(step.reaction) &&
+          !_hydrationCoReagent.hasMatch(combined)) {
+        return '第 ${index + 1} 步所列氢化物还原试剂不能实现双键水合，请核对实际反应步骤与试剂。';
+      }
       final opens = _ringOpening.hasMatch(claims);
       final closes = _ringClosure.hasMatch(claims);
       final inputs = step.substrates.isEmpty
@@ -4366,6 +4789,11 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。未通过的检查：$no
           !_combinedRedox.hasMatch(combined)) {
         pairs.add((index + 1, 'pcc_alcohol_oxidation', source, target));
       }
+      if (_aldol.hasMatch(step.reaction) &&
+          !_combinedAldol.hasMatch(combined) &&
+          step.substrates.isEmpty) {
+        pairs.add((index + 1, 'intramolecular_aldol', source, target));
+      }
       if (step.product.name.contains('酸酐') &&
           RegExp(r'环化|成酐|脱水').hasMatch(step.reaction)) {
         pairs.add((index + 1, 'cyclic_anhydride', source, target));
@@ -4395,6 +4823,8 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。未通过的检查：$no
           pairs.add((index + 1, 'simple_methyl_grignard', source, target));
         } else if (!_grignardAddition.hasMatch(combined) &&
             !_deoxygenatingReduction.hasMatch(combined) &&
+            !_hydrationCoReagent.hasMatch(combined) &&
+            !_hydrideOxidant.hasMatch(combined) &&
             (_carbonylToAlcohol.hasMatch(step.reaction) ||
                 (step.reaction.contains('还原') &&
                     (_borohydride.hasMatch(reagents) ||
@@ -4435,6 +4865,10 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。未通过的检查：$no
       'nitrile_hydride_reduction' => '第 $step 步腈的氢化铝锂还原产物与分子图不符。请核对腈基是否转为氨甲基。',
       'pcc_alcohol_oxidation' =>
         '第 $step 步的产物与所列底物的 PCC 氧化不符。请核对醇的类型、羰基位置和碳骨架。',
+      'hydride_oxygen_balance' =>
+        '第 $step 步氢化物还原增加了底物原有的氧原子数，请核对双键水合或氧化步骤是否可行。',
+      'intramolecular_aldol' =>
+        '第 $step 步分子内羟醛反应未保留应有的醛羰基或碳骨架，请核对成环位置及产物官能团。',
       'alkylation' => '第 $step 步标为烷基化，但产物未保留前一步的反应骨架。请核对缺失的碳、羰基或实际使用的反应物。',
       'cyclopentanone_enamine' => '第 $step 步的结构与环戊酮和吡咯烷形成的烯胺不一致，路线暂待核对。',
       'monoalkyne_cis_reduction' || 'monoalkyne_trans_reduction' =>

@@ -446,3 +446,38 @@ test('canonical comparison detects misplaced branches and distinguishes stereois
   assert.notEqual(e, z);
   assert.equal(invalid, null);
 });
+
+test('checks hydride oxygen balance, dialdehyde aldol, nucleophile alkylation, diester decarboxylation, and ring locants', () => {
+  const diester = 'CCOC(=O)C1(C)CC(=O)CC(CC(=O)OCC)C1';
+  const threeSub = 'CC1(CC(=O)O)CC(=O)CCC1';
+  const fourSub = 'CC1(CC(=O)O)CCC(=O)CC1';
+  const lactam5 = 'NCC1CCC(=O)NC1';
+  assert.deepEqual(JSON.parse(globalThis.hexaRouteStepChecks([
+    ['hydride_oxygen_balance', 'CCOC(=O)C=C1CCCCC1', 'OCC1CCCCC1O'],
+    ['simple_carbonyl_reduction', 'CCOC(=O)C=C1CCCCC1', 'OCC1CCCCC1O'],
+    ['hydride_oxygen_balance', 'CCOC(=O)C=C1CCCCC1', 'OCC=C1CCCCC1'],
+    ['hydride_oxygen_balance', 'O=C1CCCO1', 'OCCCCO'],
+    ['hydride_oxygen_balance', 'CCOC(=O)CC(=O)C', 'CCOC(=O)CC(O)C'],
+    ['intramolecular_aldol', 'O=CCCCCC=O', 'O=C1CCCC1CO'],
+    ['intramolecular_aldol', 'O=CCCCCC=O', 'O=C1CCCC1'],
+    ['intramolecular_aldol', 'O=CCCCCC=O', 'O=CC1CCCC1O'],
+    ['intramolecular_aldol', 'O=CCCCCC=O', 'O=CC1=CCCC1'],
+    ['alkylation', 'O=C1CCCC1CO', 'O=C1CCCC1Cc1ccccc1'],
+    ['alkylation', 'O=C1CCCC1', 'O=C1CCCC1Cc1ccccc1'],
+    ['alkylation', 'O=C1CCCC1', 'COC1=CCCC1'],
+    ['ester_decarboxylation', diester, fourSub],
+    ['ester_decarboxylation', diester, 'CC1CC(=O)CC(CC(=O)O)C1'],
+    ['ring_ketone_substituent_bonds:2', threeSub, threeSub],
+    ['ring_ketone_substituent_bonds:2', fourSub, fourSub],
+    ['ring_lactam_locant:5', lactam5, lactam5],
+    ['ring_lactam_locant:4', lactam5, lactam5],
+    ['ring_lactam_locant:6', lactam5, lactam5],
+  ])), [
+    false, false, true, true, true,
+    false, false, true, true,
+    false, true, true,
+    false, true,
+    true, false,
+    true, false, false,
+  ]);
+});

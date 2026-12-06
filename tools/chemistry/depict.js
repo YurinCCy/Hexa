@@ -132,20 +132,52 @@ globalThis.hexaMoleculeIds = (smilesList) => JSON.stringify(smilesList.map((valu
   }
 }));
 
+function countElement(molecule, atomicNo) {
+  let count = 0;
+  for (let atom = 0; atom < molecule.getAllAtoms(); atom++) {
+    if (molecule.getAtomicNo(atom) === atomicNo) count++;
+  }
+  return count;
+}
+
+function toSingleBondSkeleton(molecule) {
+  const copy = molecule.getCompactCopy();
+  for (let bond = 0; bond < copy.getAllBonds(); bond++) {
+    copy.setBondType(bond, Molecule.cBondTypeSingle);
+  }
+  return copy;
+}
+
 // A standalone alkyl substitution can lose the leaving halide and retain its scaffold.
+// When the substrate is the nucleophile without halogens or metals, its heavy-atom
+// skeleton and oxygen/nitrogen counts must remain intact in the product.
 function alkylationPreservesScaffold(substrate, product) {
     const leavingGroups = [];
+    let hasHalogenOrMetal = false;
     for (let atom = 0; atom < substrate.getAtoms(); atom++) {
-      if (![17, 35, 53].includes(substrate.getAtomicNo(atom)) ||
-          substrate.getConnAtoms(atom) !== 1) continue;
+      const atomicNo = substrate.getAtomicNo(atom);
+      if ([3, 9, 11, 12, 17, 19, 35, 53].includes(atomicNo)) hasHalogenOrMetal = true;
+      if (![17, 35, 53].includes(atomicNo) || substrate.getConnAtoms(atom) !== 1) continue;
       const carbon = substrate.getConnAtom(atom, 0);
       if (substrate.getAtomicNo(carbon) === 6 && substrate.getAtomPi(carbon) === 0 &&
           !substrate.isAromaticAtom(carbon) && substrate.getConnBondOrder(atom, 0) === 1) {
         leavingGroups.push(atom);
       }
     }
-    if (leavingGroups.length === 0) return null;
     const searcher = new SSSearcher({ matchAtomCharge: true });
+    if (leavingGroups.length === 0) {
+      if (hasHalogenOrMetal || product.getFragments().length !== 1) return null;
+      if (countElement(product, 6) < countElement(substrate, 6) ||
+          countElement(product, 7) < countElement(substrate, 7) ||
+          countElement(product, 8) < countElement(substrate, 8)) {
+        return false;
+      }
+      const fragment = toSingleBondSkeleton(substrate);
+      fragment.setFragment(true);
+      searcher.setMolecule(toSingleBondSkeleton(product));
+      searcher.setFragment(fragment);
+      return searcher.isFragmentInMolecule();
+    }
     searcher.setMolecule(product);
     return leavingGroups.some((atom) => {
       const fragment = substrate.getCompactCopy();
@@ -156,24 +188,64 @@ function alkylationPreservesScaffold(substrate, product) {
     });
 }
 
-// Removing the acyclic ethyl ester group must leave the rest of the graph intact.
+function collectSubtree(molecule, root, blocked) {
+  const visited = [root];
+  const seen = new Set([blocked, root]);
+  for (let i = 0; i < visited.length; i++) {
+    const atom = visited[i];
+    for (let b = 0; b < molecule.getConnAtoms(atom); b++) {
+      const next = molecule.getConnAtom(atom, b);
+      if (!seen.has(next)) {
+        seen.add(next);
+        visited.push(next);
+      }
+    }
+  }
+  return visited;
+}
+
+function acyclicEsters(molecule) {
+  const matches = fragmentMatches(molecule, '[#6][CX3](=[OX1])[OX2][#6]');
+  const seenCarbonyls = new Set();
+  const esters = [];
+  for (const [alpha, carbonyl, oxo, esterOxygen, alkylRoot] of matches) {
+    if (seenCarbonyls.has(carbonyl)) continue;
+    if (molecule.getAtomRingSize(esterOxygen) !== 0 || molecule.getAtomRingSize(carbonyl) !== 0) {
+      continue;
+    }
+    seenCarbonyls.add(carbonyl);
+    const alkoxyAtoms = collectSubtree(molecule, alkylRoot, esterOxygen);
+    esters.push({
+      alpha,
+      hydrolyze: alkoxyAtoms,
+      decarboxylate: [carbonyl, oxo, esterOxygen, ...alkoxyAtoms],
+      canDecarboxylate: molecule.getAtomicNo(alpha) === 6 && molecule.getAtomPi(alpha) === 0,
+    });
+  }
+  return esters;
+}
+
+// Removing or hydrolyzing acyclic ester groups must leave the rest of the graph intact.
 function ethylEsterDecarboxylationMatches(substrate, product) {
-  const ester = new SSSearcher({ matchAtomCharge: true });
-  ester.setMolecule(substrate);
-  const pattern = Molecule.fromSmiles('CC(=O)OCC');
-  pattern.setFragment(true);
-  ester.setFragment(pattern);
-  if (ester.findFragmentInMolecule() !== 1) return null;
-  const [[alpha, carbonyl, oxygen, esterOxygen, ethyl, methyl]] = ester.getMatchList();
-  const atoms = [carbonyl, oxygen, esterOxygen, ethyl, methyl];
-  const degrees = [3, 1, 2, 2, 1];
-  if (substrate.getAtomicNo(alpha) !== 6 || substrate.getAtomRingSize(carbonyl) !== 0 ||
-      atoms.some((atom, index) => substrate.getAllConnAtoms(atom) !== degrees[index])) return null;
-  const expected = substrate.getCompactCopy();
-  expected.deleteAtoms(atoms);
-  expected.stripStereoInformation();
-  product.stripStereoInformation();
-  return expected.getIDCode() === product.getIDCode();
+  const esters = acyclicEsters(substrate);
+  if (esters.length === 0 || esters.length > 2) return null;
+  const choices = (ester) => [
+    ['keep', []],
+    ['hydrolyze', ester.hydrolyze],
+    ...(ester.canDecarboxylate ? [['decarboxylate', ester.decarboxylate]] : []),
+  ];
+  const opsList = esters.length === 1
+    ? choices(esters[0]).map((first) => [first])
+    : choices(esters[0]).flatMap((first) => choices(esters[1]).map((second) => [first, second]));
+  for (const ops of opsList) {
+    if (!ops.some(([kind]) => kind === 'decarboxylate')) continue;
+    const removed = new Set(ops.flatMap(([, atoms]) => atoms));
+    if (removed.size >= substrate.getAllAtoms()) continue;
+    const expected = substrate.getCompactCopy();
+    expected.deleteAtoms([...removed]);
+    if (sameGraphWithoutStereo(expected, product)) return true;
+  }
+  return false;
 }
 
 function fragmentMatches(molecule, smiles) {
@@ -300,16 +372,24 @@ function simpleCarbonylAdditionMatches(substrate, product, addsMethyl) {
   const oxygens = [];
   for (let atom = 0; atom < substrate.getAllAtoms(); atom++) {
     const element = substrate.getAtomicNo(atom);
-    if (substrate.getAtomCharge(atom) !== 0 || ![6, 8].includes(element)) return null;
+    if (substrate.getAtomCharge(atom) !== 0 || ![6, 8].includes(element)) {
+      return !addsMethyl && hydrideOxygenBalanceMatches(substrate, product) === false ? false : null;
+    }
     if (element === 8) oxygens.push(atom);
   }
-  if (oxygens.length !== 1) return null;
+  if (oxygens.length !== 1) {
+    return !addsMethyl && hydrideOxygenBalanceMatches(substrate, product) === false ? false : null;
+  }
   const [oxygen] = oxygens;
-  if (substrate.getConnAtoms(oxygen) !== 1 || substrate.getConnBondOrder(oxygen, 0) !== 2) return null;
+  if (substrate.getConnAtoms(oxygen) !== 1 || substrate.getConnBondOrder(oxygen, 0) !== 2) {
+    return !addsMethyl && hydrideOxygenBalanceMatches(substrate, product) === false ? false : null;
+  }
   const carbon = substrate.getConnAtom(oxygen, 0);
   const carbonyl = substrate.getBond(carbon, oxygen);
   for (let bond = 0; bond < substrate.getAllBonds(); bond++) {
-    if (bond !== carbonyl && substrate.getBondOrder(bond) !== 1) return null;
+    if (bond !== carbonyl && substrate.getBondOrder(bond) !== 1) {
+      return !addsMethyl && hydrideOxygenBalanceMatches(substrate, product) === false ? false : null;
+    }
   }
   const expected = substrate.getCompactCopy();
   expected.setBondType(carbonyl, Molecule.cBondTypeSingle);
@@ -424,6 +504,119 @@ function cyclicAnhydridePossible(substrate, product) {
   return acylSites >= 2;
 }
 
+function isNeutralCHO(molecule) {
+  if (molecule.getFragments().length !== 1) return false;
+  for (let atom = 0; atom < molecule.getAllAtoms(); atom++) {
+    if (molecule.getAtomCharge(atom) !== 0) return false;
+    if (![1, 6, 8].includes(molecule.getAtomicNo(atom))) return false;
+  }
+  return true;
+}
+
+function hydrideOxygenBalanceMatches(substrate, product) {
+  if (!isNeutralCHO(substrate) || !isNeutralCHO(product)) return null;
+  const lostEsters = Math.max(0, acyclicEsters(substrate).length - acyclicEsters(product).length);
+  return countElement(product, 8) <= countElement(substrate, 8) - lostEsters;
+}
+
+function intramolecularAldolMatches(substrate, product) {
+  if (!isNeutralCHO(substrate) || !isNeutralCHO(product)) return null;
+  if (cycleRank(product) <= cycleRank(substrate)) return null;
+  const subAldehydes = fragmentMatches(substrate, '[CX3H1](=[OX1])[#6]').length;
+  const subKetones = fragmentMatches(substrate, '[#6][CX3](=[OX1])[#6]').length;
+  if (subAldehydes !== 2 || subKetones !== 0) return null;
+  if (countElement(product, 6) !== countElement(substrate, 6)) return false;
+  const prodAldehydes = fragmentMatches(product, '[CX3H1](=[OX1])[#6]').length;
+  const prodKetones = fragmentMatches(product, '[#6][CX3](=[OX1])[#6]').length;
+  const prodPrimaryAlcohols = fragmentMatches(product, '[CX4H2]-[OX2H1]').length;
+  return prodAldehydes >= 1 && prodKetones === 0 && prodPrimaryAlcohols === 0;
+}
+
+function ringKetoneSubstituentDistance(molecule) {
+  molecule.ensureHelperArrays(Molecule.cHelperRings);
+  if (molecule.getFragments().length !== 1) return null;
+  if (molecule.getAllBonds() !== molecule.getAllAtoms()) return null;
+  const ketones = [];
+  const substituted = [];
+  for (let atom = 0; atom < molecule.getAllAtoms(); atom++) {
+    if (!molecule.isRingAtom(atom) || molecule.getAtomicNo(atom) !== 6) continue;
+    let exocyclicOxo = false;
+    for (let bond = 0; bond < molecule.getConnAtoms(atom); bond++) {
+      const neighbor = molecule.getConnAtom(atom, bond);
+      if (molecule.getAtomicNo(neighbor) === 8 &&
+          molecule.getConnBondOrder(atom, bond) === 2 &&
+          !molecule.isRingAtom(neighbor)) {
+        exocyclicOxo = true;
+      }
+    }
+    if (exocyclicOxo) {
+      ketones.push(atom);
+    } else if (molecule.getConnAtoms(atom) > 2) {
+      substituted.push(atom);
+    }
+  }
+  if (ketones.length !== 1 || substituted.length !== 1) return null;
+  return molecule.getPathLength(ketones[0], substituted[0]) || null;
+}
+
+function ringLactamSubstituentLocant(molecule) {
+  molecule.ensureHelperArrays(Molecule.cHelperRings);
+  if (molecule.getFragments().length !== 1) return null;
+  if (molecule.getAllBonds() !== molecule.getAllAtoms()) return null;
+  const nitrogens = [];
+  const carbonyls = [];
+  const substituted = [];
+  for (let atom = 0; atom < molecule.getAllAtoms(); atom++) {
+    if (!molecule.isRingAtom(atom)) continue;
+    const atomicNo = molecule.getAtomicNo(atom);
+    if (atomicNo === 7) {
+      if (molecule.getConnAtoms(atom) !== 2) return null;
+      nitrogens.push(atom);
+      continue;
+    }
+    if (atomicNo !== 6) return null;
+    let exocyclicOxo = false;
+    for (let bond = 0; bond < molecule.getConnAtoms(atom); bond++) {
+      const neighbor = molecule.getConnAtom(atom, bond);
+      if (molecule.getAtomicNo(neighbor) === 8 &&
+          molecule.getConnBondOrder(atom, bond) === 2 &&
+          !molecule.isRingAtom(neighbor)) {
+        exocyclicOxo = true;
+      }
+    }
+    if (exocyclicOxo) {
+      carbonyls.push(atom);
+    } else if (molecule.getConnAtoms(atom) > 2) {
+      substituted.push(atom);
+    }
+  }
+  if (nitrogens.length !== 1 || carbonyls.length !== 1 || substituted.length !== 1) return null;
+  const [nAtom] = nitrogens;
+  const [cAtom] = carbonyls;
+  const [sub] = substituted;
+  if (molecule.getBond(nAtom, cAtom) < 0) return null;
+  const ringSize = molecule.getAtomRingSize(cAtom);
+  if (!ringSize || ringSize < 5 || ringSize > 8) return null;
+  // Walk the ring starting from N (1) -> C=O (2) -> C3 ... -> C_ringSize.
+  let prev = nAtom;
+  let curr = cAtom;
+  for (let locant = 3; locant <= ringSize; locant++) {
+    let next = -1;
+    for (let bond = 0; bond < molecule.getConnAtoms(curr); bond++) {
+      const candidate = molecule.getConnAtom(curr, bond);
+      if (candidate !== prev && molecule.isRingAtom(candidate)) {
+        next = candidate;
+        break;
+      }
+    }
+    if (next === -1) return null;
+    if (next === sub) return locant;
+    prev = curr;
+    curr = next;
+  }
+  return null;
+}
+
 globalThis.hexaRouteStepChecks = (steps) => JSON.stringify(steps.map(([kind, source, target]) => {
   try {
     const substrate = parseMolecule(source);
@@ -433,6 +626,14 @@ globalThis.hexaRouteStepChecks = (steps) => JSON.stringify(steps.map(([kind, sou
     if (kind.startsWith('aryl_nitrogen_bonds:')) {
       const distance = arylNitrogenDistance(substrate);
       return distance === null ? null : distance === Number(kind.split(':')[1]);
+    }
+    if (kind.startsWith('ring_ketone_substituent_bonds:')) {
+      const distance = ringKetoneSubstituentDistance(substrate);
+      return distance === null ? null : distance === Number(kind.split(':')[1]);
+    }
+    if (kind.startsWith('ring_lactam_locant:')) {
+      const locant = ringLactamSubstituentLocant(substrate);
+      return locant === null ? null : locant === Number(kind.split(':')[1]);
     }
     if (kind === 'two_ring_closures') {
       return cycleRank(product) - cycleRank(substrate) >= 2;
@@ -453,6 +654,8 @@ globalThis.hexaRouteStepChecks = (steps) => JSON.stringify(steps.map(([kind, sou
     if (kind === 'same_graph_without_stereo') return sameGraphWithoutStereo(substrate, product);
     if (substrate.getFragments().length !== 1) return null;
     substrate.ensureHelperArrays(Molecule.cHelperRings);
+    if (kind === 'hydride_oxygen_balance') return hydrideOxygenBalanceMatches(substrate, product);
+    if (kind === 'intramolecular_aldol') return intramolecularAldolMatches(substrate, product);
     if (kind === 'nitrile_hydride_reduction') return hydrideNitrileReductionMatches(substrate, product);
     if (kind === 'pcc_alcohol_oxidation') return pccAlcoholOxidationMatches(substrate, product);
     if (kind === 'cyclic_anhydride') return cyclicAnhydridePossible(substrate, product);
