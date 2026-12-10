@@ -9,6 +9,7 @@ import 'package:hexa/deepseek.dart';
 import 'package:hexa/molecule_renderer.dart'
     show MoleculeRenderer, RouteMoleculeIssue;
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 const _enabled = bool.fromEnvironment('HEXA_RUN_LIVE_BENCHMARK');
 const _paired = bool.fromEnvironment('HEXA_RUN_PAIRED_COMPARISON');
@@ -33,6 +34,60 @@ Future<List<Object?>> _chemistryCheck(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('R02 preflight enforces independent per-batch request limits', () async {
+    for (var batch = 0; batch < 2; batch++) {
+      final limits = _R02BatchLimits();
+      final forwarded = <String>[];
+      _ComparisonTransport transport() => _ComparisonTransport(
+        (request) {
+          limits.reserve(request);
+          return {};
+        },
+        saveAnswers: false,
+        key: 'synthetic-key',
+        delegate: MockClient((request) async {
+          forwarded.add(request.url.path);
+          return http.Response('{}', forwarded.length == 2 ? 503 : 200);
+        }),
+      );
+
+      final uploader = transport();
+      final model = transport();
+      addTearDown(uploader.close);
+      addTearDown(model.close);
+      Future<int> send(http.Client client, String path) async {
+        final request = http.Request(
+          'POST',
+          Uri.https('api.deepseek.com', path),
+        );
+        return (await http.Response.fromStream(await client.send(request)))
+            .statusCode;
+      }
+
+      expect(await send(uploader, '/files'), 200);
+      await expectLater(
+        send(model, '/files'),
+        throwsA(_R02RequestRejected.uploadLimit),
+      );
+      await expectLater(
+        send(model, '/unexpected'),
+        throwsA(_R02RequestRejected.unsupportedRequest),
+      );
+      expect(await send(model, '/chat/completions'), 503);
+      for (var request = 0; request < 5; request++) {
+        expect(await send(model, '/chat/completions'), 200);
+      }
+      await expectLater(
+        send(model, '/chat/completions'),
+        throwsA(_R02RequestRejected.modelLimit),
+      );
+      expect(forwarded, ['/files', ...List.filled(6, '/chat/completions')]);
+    }
+  });
+  test(
+    'R02 preflight writes only metrics from the application runner',
+    _preflightR02Report,
+  );
   test(
     'Run A through Hexa and retain the exact initial answer request for direct comparisons',
     _compareWithApplication,
@@ -146,11 +201,139 @@ void main() {
   );
 }
 
-Future<void> _compareWithApplication() async {
-  final env = Platform.environment;
+Future<void> _preflightR02Report() async {
+  const prompt = 'synthetic-r02-private-prompt';
+  const key = 'synthetic-r02-private-key';
+  const fileId = 'file-api-synthetic-r02-private-ref';
+  const answerText = 'synthetic-r02-private-answer';
+  final directory = await Directory.systemTemp.createTemp('hexa-r02-');
+  addTearDown(() async {
+    await for (final entity in directory.list()) {
+      if (entity is File) await entity.delete();
+    }
+    await directory.delete();
+  });
+  final image = File('${directory.path}/synthetic-r02-image.png');
+  await image.writeAsBytes(
+    base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGfcAAAAASUVORK5CYII=',
+    ),
+  );
+  final manifest = File('${directory.path}/input.json');
+  await manifest.writeAsString(
+    jsonEncode({
+      'cases': [
+        {'id': 'mock-page', 'question': prompt, 'image': image.path},
+      ],
+    }),
+  );
+  final forwarded = <String>[];
+  await _compareWithApplication(
+    environment: {
+      'DEEPSEEK_API_KEY': key,
+      'HEXA_COMPARISON_CASES': manifest.path,
+      'HEXA_COMPARISON_R02': '1',
+      'HEXA_COMPARISON_SAVE_ANSWERS': '1',
+      'HEXA_COMPARISON_GROUPS': 'B',
+    },
+    reportDirectory: directory,
+    createTransportClient: () => MockClient((request) async {
+      forwarded.add(request.url.path);
+      if (request.url.path == '/files') {
+        return http.Response(jsonEncode({'id': fileId}), 201);
+      }
+      expect(request.body, contains(fileId));
+      final output = switch (forwarded.length) {
+        2 => {
+          'questions': [
+            {
+              'label': '1',
+              'kind': 'completion',
+              'blanks': 1,
+              'synthesis': false,
+            },
+          ],
+        },
+        3 => {
+          'checks': [
+            {
+              'question_id': '1',
+              'blanks': ['CCO'],
+              'blank_checks': [
+                {'reactants': [], 'rule': null},
+              ],
+            },
+          ],
+        },
+        4 => {
+          'answers': [
+            {
+              'question_id': '1',
+              'label': '1',
+              'kind': 'completion',
+              'markdown': answerText,
+              'molecules': [
+                {'name': '第一空', 'smiles': 'CCO'},
+              ],
+            },
+          ],
+        },
+        _ => throw StateError('Unexpected synthetic request.'),
+      };
+      if (forwarded.length == 4) expect(request.body, contains(prompt));
+      return http.Response(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {'content': jsonEncode(output)},
+              'finish_reason': 'stop',
+            },
+          ],
+          'usage': {'prompt_tokens': 10, 'completion_tokens': 5},
+        }),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    }),
+  );
+  expect(forwarded, ['/files', ...List.filled(3, '/chat/completions')]);
+  final files = await directory.list().toList();
+  expect(files, hasLength(3));
+  final report = files.whereType<File>().singleWhere(
+    (file) => file.uri.pathSegments.last.startsWith('r02-'),
+  );
+  final contents = await report.readAsString();
+  for (final value in [
+    prompt,
+    key,
+    fileId,
+    answerText,
+    image.path,
+    'baselineRequest',
+    'finalAnswer',
+  ]) {
+    expect(contents, isNot(contains(value)));
+  }
+  final result = (jsonDecode(contents)['results'] as List).single as Map;
+  expect(result['requests'], 4);
+  expect(result.containsKey('response'), isFalse);
+  expect(result.containsKey('failure'), isFalse);
+  expect((result['calls'] as List).last, containsPair('prompt_tokens', 10));
+  expect((result['calls'] as List).last, containsPair('finish', 'stop'));
+}
+
+Future<void> _compareWithApplication({
+  Map<String, String>? environment,
+  http.Client Function()? createTransportClient,
+  Directory? reportDirectory,
+}) async {
+  final env = environment ?? Platform.environment;
+  final r02 = env['HEXA_COMPARISON_R02'] == '1';
   final key = env['DEEPSEEK_API_KEY']?.trim();
   final path = env['HEXA_COMPARISON_CASES'];
-  final cap = int.tryParse(env['HEXA_COMPARISON_A_MAX_REQUESTS'] ?? '');
+  final cap = r02
+      ? 14
+      : int.tryParse(env['HEXA_COMPARISON_A_MAX_REQUESTS'] ?? '');
   if (key == null || key.isEmpty || path == null || cap == null || cap < 1) {
     fail(
       'Set the API credential, fixture manifest and maximum A-group HTTP requests.',
@@ -175,9 +358,19 @@ Future<void> _compareWithApplication() async {
       'Each A-group fixture needs a question and an optional local image path.',
     );
   }
-  final save = env['HEXA_COMPARISON_SAVE_ANSWERS'] == '1';
-  final base =
-      'build/chemistry/paired-${DateTime.now().millisecondsSinceEpoch}';
+  if (r02 &&
+      (cases.length > 2 ||
+          cases.any(
+            (item) =>
+                item['image'] is! String ||
+                (item['image'] as String).trim().isEmpty,
+          ))) {
+    fail('R02 accepts up to two batches, each with a single image.');
+  }
+  final save = !r02 && env['HEXA_COMPARISON_SAVE_ANSWERS'] == '1';
+  final directory = reportDirectory?.path ?? 'build/chemistry';
+  final prefix = r02 ? 'r02' : 'paired';
+  final base = '$directory/$prefix-${DateTime.now().millisecondsSinceEpoch}';
   final output = File('$base-A.json');
   await output.parent.create(recursive: true);
   expect(await _chemistryCheck('hexaMoleculeIds', ['CCO']), [isA<String>()]);
@@ -185,6 +378,7 @@ Future<void> _compareWithApplication() async {
   final results = <Map<String, Object?>>[];
   final pairedCases = <Map<String, Object?>>[];
   for (final item in cases) {
+    final limits = r02 ? _R02BatchLimits() : null;
     Map<String, Object?>? baseline;
     final events = <String>[];
     final requests = <Map<String, Object?>>[];
@@ -192,6 +386,7 @@ Future<void> _compareWithApplication() async {
     final client = DeepSeekClient(
       createClient: () => _ComparisonTransport(
         (request) {
+          limits?.reserve(request);
           if (calls >= cap) {
             throw StateError('A-group API request limit reached');
           }
@@ -201,7 +396,7 @@ Future<void> _compareWithApplication() async {
               request.url.path == '/chat/completions') {
             final body = (jsonDecode(request.body) as Map)
                 .cast<String, Object?>();
-            if (stage == 'answer') baseline ??= body;
+            if (!r02 && stage == 'answer') baseline ??= body;
             record['expectsJson'] = true;
             for (final field in [
               'model',
@@ -219,9 +414,10 @@ Future<void> _compareWithApplication() async {
         },
         saveAnswers: save,
         key: key,
+        delegate: createTransportClient?.call(),
       ),
       onDiagnostic: (event) {
-        events.add(event);
+        if (!r02) events.add(event);
         if (event.endsWith(' started')) stage = event.split(' ').first;
       },
       identifyMolecules: (smiles) async =>
@@ -276,13 +472,15 @@ Future<void> _compareWithApplication() async {
         imageViews: await prepareAttachmentViews(files, uploaded: attachments),
       );
     } catch (error) {
-      failure = error.runtimeType.toString();
+      failure = error is _R02RequestRejected
+          ? error.name
+          : error.runtimeType.toString();
     }
     results.add({
       'id': item['id'],
       'group': 'A',
       'repetition': 1,
-      'events': events,
+      if (!r02) 'events': events,
       'requests': requests.length,
       'calls': requests,
       'milliseconds': watch.elapsedMilliseconds,
@@ -292,18 +490,21 @@ Future<void> _compareWithApplication() async {
           _redact(response.toJson()['content']! as String, key),
         ),
     });
-    pairedCases.add({
-      'id': item['id'],
-      'baselineRequest': ?baseline,
-      'standardizedQuestion': item['standardizedQuestion'],
-      'standardizedHistory': item['standardizedHistory'],
-      'inputTokenEstimate': item['inputTokenEstimate'],
-    });
+    if (!r02) {
+      pairedCases.add({
+        'id': item['id'],
+        'baselineRequest': ?baseline,
+        'standardizedQuestion': item['standardizedQuestion'],
+        'standardizedHistory': item['standardizedHistory'],
+        'inputTokenEstimate': item['inputTokenEstimate'],
+      });
+    }
     await output.writeAsString(
       const JsonEncoder.withIndent('  ')
           .convert({'source': 'liveApplication', 'results': results}),
     );
   }
+  if (r02) return;
   final groups = env['HEXA_COMPARISON_GROUPS'];
   if (groups == null) return;
   final runDirect = env['HEXA_RUN_DIRECT_COMPARISON'] == '1';
@@ -336,6 +537,28 @@ Future<void> _compareWithApplication() async {
   if (status != 0) fail('Direct comparison failed: $error');
 }
 
+enum _R02RequestRejected { uploadLimit, modelLimit, unsupportedRequest }
+
+class _R02BatchLimits {
+  final _remaining = {'/files': 1, '/chat/completions': 6};
+
+  void reserve(http.BaseRequest request) {
+    final path = request.url.path;
+    final remaining = _remaining[path];
+    if (request.method != 'POST' ||
+        request.url.origin != 'https://api.deepseek.com' ||
+        remaining == null) {
+      throw _R02RequestRejected.unsupportedRequest;
+    }
+    if (remaining == 0) {
+      throw path == '/files'
+          ? _R02RequestRejected.uploadLimit
+          : _R02RequestRejected.modelLimit;
+    }
+    _remaining[path] = remaining - 1;
+  }
+}
+
 String _redact(String content, String key) => content
     .replaceAll(key, '[redacted]')
     .replaceAll(
@@ -348,12 +571,13 @@ class _ComparisonTransport extends http.BaseClient {
     this.onStart, {
     required this.saveAnswers,
     required this.key,
-  });
+    http.Client? delegate,
+  }) : _delegate = delegate ?? http.Client();
 
   final Map<String, Object?> Function(http.BaseRequest) onStart;
   final bool saveAnswers;
   final String key;
-  final _delegate = http.Client();
+  final http.Client _delegate;
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
