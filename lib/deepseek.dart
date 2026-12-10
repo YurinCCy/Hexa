@@ -478,10 +478,20 @@ String _namedWorksheetScope(String query, String filename) => query.replaceAll(
   '原图',
 );
 
+enum UploadBadRequestCategory {
+  filename,
+  fileType,
+  purpose,
+  expiration,
+  multipart,
+  unknown,
+}
+
 class ChatFailure implements Exception {
-  const ChatFailure(this.message);
+  const ChatFailure(this.message, {this.uploadBadRequestCategory});
 
   final String message;
+  final UploadBadRequestCategory? uploadBadRequestCategory;
 }
 
 class ChatCancelled implements Exception {
@@ -780,6 +790,12 @@ $_specifiedMaterialsRule
         hash.close();
       }
 
+      final filename = attachment.name.split(RegExp(r'[/\\]')).last;
+      final extension = filename.split('.').last.toLowerCase();
+      final contentType = switch (extension) {
+        'jpg' || 'jpeg' => http.MediaType('image', 'jpeg'),
+        _ => null,
+      };
       final request = http.MultipartRequest('POST', _filesEndpoint)
         ..headers['Authorization'] = 'Bearer $apiKey'
         ..fields['purpose'] = attachment.purpose
@@ -791,7 +807,8 @@ $_specifiedMaterialsRule
             'file',
             uploadBytes(),
             attachment.length,
-            filename: attachment.name,
+            filename: filename,
+            contentType: contentType,
           ),
         );
       final response = await client
@@ -800,7 +817,10 @@ $_specifiedMaterialsRule
           .timeout(_fileTimeout);
       switch (response.statusCode) {
         case 400:
-          throw ChatFailure('DeepSeek 无法读取「${attachment.name}」。请检查格式或文件是否加密。');
+          throw ChatFailure(
+            'DeepSeek 无法读取「${attachment.name}」。请检查格式或文件是否加密。',
+            uploadBadRequestCategory: _uploadBadRequestCategory(response.bodyBytes),
+          );
         case 413:
           throw ChatFailure('「${attachment.name}」超出了 DeepSeek 的上传限制。');
         case 408:
@@ -835,6 +855,43 @@ $_specifiedMaterialsRule
     } finally {
       client.close();
     }
+  }
+
+  static UploadBadRequestCategory _uploadBadRequestCategory(List<int> body) {
+    // Error messages can echo filenames or other request data.
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(utf8.decode(body));
+    } on FormatException {
+      return UploadBadRequestCategory.unknown;
+    }
+    if (decoded case {'error': final Map error}) {
+      for (final indicator in [error['param'], error['code']]) {
+        switch (indicator) {
+          case 'filename' || 'file.filename' || 'invalid_filename':
+            return UploadBadRequestCategory.filename;
+          case 'file.content_type' ||
+              'content_type' ||
+              'mime_type' ||
+              'invalid_file_type' ||
+              'unsupported_file_type' ||
+              'unsupported_file_format' || 'invalid_mime_type':
+            return UploadBadRequestCategory.fileType;
+          case 'purpose' || 'invalid_purpose':
+            return UploadBadRequestCategory.purpose;
+          case 'expires_after' ||
+              'expires_after[anchor]' ||
+              'expires_after[seconds]' ||
+              'expires_after.anchor' ||
+              'expires_after.seconds' ||
+              'invalid_expires_after':
+            return UploadBadRequestCategory.expiration;
+          case 'invalid_multipart' || 'invalid_multipart_form_data':
+            return UploadBadRequestCategory.multipart;
+        }
+      }
+    }
+    return UploadBadRequestCategory.unknown;
   }
 
   Future<(StructureFacts?, String)> _inspectCandidate(String smiles) async {

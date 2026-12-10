@@ -92,6 +92,10 @@ void main() {
     _preflightR02Report,
   );
   test(
+    'R02 preflight records only a sanitized 400 category after upload rejection',
+    () => _preflightR02Report(rejectUpload: true),
+  );
+  test(
     'Run A through Hexa and retain the exact initial answer request for direct comparisons',
     _compareWithApplication,
     skip: !_paired,
@@ -204,12 +208,13 @@ void main() {
   );
 }
 
-Future<void> _preflightR02Report() async {
+Future<void> _preflightR02Report({bool rejectUpload = false}) async {
   const prompt = 'synthetic-r02-private-prompt';
   const key = 'synthetic-r02-private-key';
   const fileId = 'file-api-synthetic-r02-private-ref';
   const answerText = 'synthetic-r02-private-answer';
   const candidateOnly = '<script>synthetic-r02-candidate-only</script>';
+  const uploadErrorEcho = 'synthetic-r02-private-upload-error';
   final directory = await Directory.systemTemp.createTemp('hexa-r02-');
   addTearDown(() async {
     await for (final entity in directory.list()) {
@@ -251,6 +256,18 @@ Future<void> _preflightR02Report() async {
     createTransportClient: () => MockClient((request) async {
       forwarded.add(request.url.path);
       if (request.url.path == '/files') {
+        if (rejectUpload) {
+          return http.Response(
+            jsonEncode({
+              'error': {
+                'param': 'filename',
+                'code': uploadErrorEcho,
+                'message': uploadErrorEcho,
+              },
+            }),
+            400,
+          );
+        }
         return http.Response(jsonEncode({'id': fileId}), 201);
       }
       expect(request.body, contains(fileId));
@@ -342,15 +359,49 @@ Future<void> _preflightR02Report() async {
   );
   final submit = await browser.post(
     address,
-    body: {'q0': 'correct', 'q1': 'pending', 'q2': 'missing'},
+    body: {
+      'q0': rejectUpload ? 'missing' : 'correct',
+      'q1': rejectUpload ? 'missing' : 'pending',
+      'q2': 'missing',
+    },
   );
   await run;
-  expect(forwarded, ['/files', ...List.filled(4, '/chat/completions')]);
   expect(preview.statusCode, 200);
   expect(preview.headers['cache-control'], 'no-store');
   expect(unauthorized.statusCode, 404);
   expect(invalid.statusCode, 400);
   expect(submit.statusCode, 200);
+  final files = await directory.list().toList();
+  expect(files, hasLength(3));
+  final report = files.whereType<File>().singleWhere(
+    (file) => file.uri.pathSegments.last.startsWith('r02-'),
+  );
+  final contents = await report.readAsString();
+  for (final value in [
+    prompt,
+    key,
+    fileId,
+    answerText,
+    uploadErrorEcho,
+    'synthetic-r02-candidate-only',
+    'synthetic-r02-rejected-answer',
+    image.path,
+    'baselineRequest',
+    'finalAnswer',
+  ]) {
+    expect(contents, isNot(contains(value)));
+  }
+  final result = (jsonDecode(contents)['results'] as List).single as Map;
+  expect(result.containsKey('response'), isFalse);
+  if (rejectUpload) {
+    expect(forwarded, ['/files']);
+    expect(result['requests'], 1);
+    expect((result['calls'] as List).single, containsPair('status', 400));
+    expect(result['upload_bad_request_category'], 'filename');
+    expect(preview.body, isNot(contains(uploadErrorEcho)));
+    return;
+  }
+  expect(forwarded, ['/files', ...List.filled(4, '/chat/completions')]);
   final rows = RegExp(
     r'<fieldset>.*?</fieldset>',
     dotAll: true,
@@ -374,29 +425,9 @@ Future<void> _preflightR02Report() async {
   expect(rows[1].split('<h2>最终展示</h2>').last, contains('待核对'));
   expect(rows[2], contains('第 22 题'));
   expect(rows[2], contains('该题无最终展示条目'));
-  final files = await directory.list().toList();
-  expect(files, hasLength(3));
-  final report = files.whereType<File>().singleWhere(
-    (file) => file.uri.pathSegments.last.startsWith('r02-'),
-  );
-  final contents = await report.readAsString();
-  for (final value in [
-    prompt,
-    key,
-    fileId,
-    answerText,
-    'synthetic-r02-candidate-only',
-    'synthetic-r02-rejected-answer',
-    image.path,
-    'baselineRequest',
-    'finalAnswer',
-  ]) {
-    expect(contents, isNot(contains(value)));
-  }
-  final result = (jsonDecode(contents)['results'] as List).single as Map;
   expect(result['requests'], 5);
-  expect(result.containsKey('response'), isFalse);
   expect(result.containsKey('failure'), isFalse);
+  expect(result.containsKey('upload_bad_request_category'), isFalse);
   expect(result['review'], {
     'status': 'submitted',
     'questions': [
@@ -549,6 +580,7 @@ Future<void> _compareWithApplication({
     final watch = Stopwatch()..start();
     ChatMessage? response;
     String? failure;
+    String? uploadBadRequestCategory;
     try {
       final files = <DraftAttachment>[
         if (item['image'] case final String image)
@@ -574,6 +606,9 @@ Future<void> _compareWithApplication({
       failure = error is _R02RequestRejected
           ? error.name
           : error.runtimeType.toString();
+      if (error is ChatFailure) {
+        uploadBadRequestCategory = error.uploadBadRequestCategory?.name;
+      }
     }
     watch.stop();
     final grades = labels == null
@@ -595,6 +630,7 @@ Future<void> _compareWithApplication({
       'calls': requests,
       'milliseconds': watch.elapsedMilliseconds,
       'failure': ?failure,
+      if (r02) 'upload_bad_request_category': ?uploadBadRequestCategory,
       if (labels != null)
         'review': {
           'status': grades == null ? 'unreviewed' : 'submitted',
