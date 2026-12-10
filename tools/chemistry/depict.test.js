@@ -447,6 +447,31 @@ test('canonical comparison detects misplaced branches and distinguishes stereois
   assert.equal(invalid, null);
 });
 
+// Each row uses a reference, an equivalent encoding, and a distinct valid structure.
+// The last column indicates whether removing stereo makes the distinct structure match.
+for (const [name, reference, equivalent, distinct, matchesWithoutStereo] of [
+  ['aromatic and Kekulé anisole', 'COc1ccccc1', 'C1=CC=C(C=C1)OC', 'OCc1ccccc1', false],
+  ['glycine with both formal charges', '[NH3+]CC(=O)[O-]', '[O-]C(=O)C[NH3+]', 'NCC(=O)O', false],
+  ['acetic acid labeled at the carbonyl carbon', 'C[13C](=O)O', 'O=[13C](O)C', '[13CH3]C(=O)O', false],
+  ['L-alanine with reordered neighbors', 'N[C@@H](C)C(=O)O', 'N[C@H](C(=O)O)C', 'N[C@H](C)C(=O)O', true],
+  ['E-3-hexene with reversed direction marks', 'CC/C=C/CC', 'CC\\C=C\\CC', 'CC/C=C\\CC', true],
+]) {
+  test(`R02 accepts equivalent SMILES for ${name}`, () => {
+    const [referenceId, equivalentId, distinctId] = JSON.parse(
+      globalThis.hexaMoleculeIds([reference, equivalent, distinct]),
+    );
+    assert.ok(referenceId && equivalentId && distinctId);
+    assert.equal(equivalentId, referenceId);
+    assert.notEqual(distinctId, referenceId);
+    assert.ok(draw(equivalent)?.svg);
+
+    assert.deepEqual(JSON.parse(globalThis.hexaRouteStepChecks([
+      ['same_graph_without_stereo', reference, equivalent],
+      ['same_graph_without_stereo', reference, distinct],
+    ])), [true, matchesWithoutStereo]);
+  });
+}
+
 test('checks hydride oxygen balance, dialdehyde aldol, nucleophile alkylation, diester decarboxylation, and ring locants', () => {
   const diester = 'CCOC(=O)C1(C)CC(=O)CC(CC(=O)OCC)C1';
   const threeSub = 'CC1(CC(=O)O)CC(=O)CCC1';
