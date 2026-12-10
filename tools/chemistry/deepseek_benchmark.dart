@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -10,6 +11,8 @@ import 'package:hexa/molecule_renderer.dart'
     show MoleculeRenderer, RouteMoleculeIssue;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+
+import 'r02_review.dart';
 
 const _enabled = bool.fromEnvironment('HEXA_RUN_LIVE_BENCHMARK');
 const _paired = bool.fromEnvironment('HEXA_RUN_PAIRED_COMPARISON');
@@ -85,7 +88,7 @@ void main() {
     }
   });
   test(
-    'R02 preflight writes only metrics from the application runner',
+    'R02 preflight reviews candidates locally and writes only scores and metrics',
     _preflightR02Report,
   );
   test(
@@ -206,6 +209,7 @@ Future<void> _preflightR02Report() async {
   const key = 'synthetic-r02-private-key';
   const fileId = 'file-api-synthetic-r02-private-ref';
   const answerText = 'synthetic-r02-private-answer';
+  const candidateOnly = '<script>synthetic-r02-candidate-only</script>';
   final directory = await Directory.systemTemp.createTemp('hexa-r02-');
   addTearDown(() async {
     await for (final entity in directory.list()) {
@@ -223,12 +227,18 @@ Future<void> _preflightR02Report() async {
   await manifest.writeAsString(
     jsonEncode({
       'cases': [
-        {'id': 'mock-page', 'question': prompt, 'image': image.path},
+        {
+          'id': 'mock-page',
+          'question': prompt,
+          'image': image.path,
+          'review_labels': ['17', '18', '22'],
+        },
       ],
     }),
   );
   final forwarded = <String>[];
-  await _compareWithApplication(
+  final ready = Completer<Uri>();
+  final run = _compareWithApplication(
     environment: {
       'DEEPSEEK_API_KEY': key,
       'HEXA_COMPARISON_CASES': manifest.path,
@@ -237,6 +247,7 @@ Future<void> _preflightR02Report() async {
       'HEXA_COMPARISON_GROUPS': 'B',
     },
     reportDirectory: directory,
+    onReviewReady: ready.complete,
     createTransportClient: () => MockClient((request) async {
       forwarded.add(request.url.path);
       if (request.url.path == '/files') {
@@ -246,12 +257,13 @@ Future<void> _preflightR02Report() async {
       final output = switch (forwarded.length) {
         2 => {
           'questions': [
-            {
-              'label': '1',
-              'kind': 'completion',
-              'blanks': 1,
-              'synthesis': false,
-            },
+            for (final label in ['17', '18'])
+              {
+                'label': label,
+                'kind': 'completion',
+                'blanks': 1,
+                'synthesis': false,
+              },
           ],
         },
         3 => {
@@ -263,17 +275,34 @@ Future<void> _preflightR02Report() async {
                 {'reactants': [], 'rule': null},
               ],
             },
+            {
+              'question_id': '2',
+              'blanks': ['CCCC'],
+              'blank_checks': [
+                {'reactants': [], 'rule': null},
+              ],
+            },
           ],
         },
-        4 => {
+        4 || 5 => {
           'answers': [
             {
               'question_id': '1',
-              'label': '1',
+              'label': '17',
               'kind': 'completion',
               'markdown': answerText,
+              'internal_fixture': candidateOnly,
               'molecules': [
                 {'name': '第一空', 'smiles': 'CCO'},
+              ],
+            },
+            {
+              'question_id': '2',
+              'label': '18',
+              'kind': 'completion',
+              'markdown': 'synthetic-r02-rejected-answer',
+              'molecules': [
+                {'name': '第二题候选', 'smiles': 'CO'},
               ],
             },
           ],
@@ -296,7 +325,55 @@ Future<void> _preflightR02Report() async {
       );
     }),
   );
-  expect(forwarded, ['/files', ...List.filled(3, '/chat/completions')]);
+  final address = await Future.any([
+    ready.future,
+    run.then<Uri>((_) => throw StateError('Synthetic review did not start.')),
+  ]).timeout(const Duration(seconds: 15));
+  final browser = HttpOverrides.runWithHttpOverrides(
+    http.Client.new,
+    _R02LoopbackOverrides(),
+  );
+  addTearDown(browser.close);
+  final preview = await browser.get(address);
+  final unauthorized = await browser.get(address.replace(path: '/wrong'));
+  final invalid = await browser.post(
+    address,
+    body: {'q0': prompt, 'q1': 'pending', 'q2': 'missing'},
+  );
+  final submit = await browser.post(
+    address,
+    body: {'q0': 'correct', 'q1': 'pending', 'q2': 'missing'},
+  );
+  await run;
+  expect(forwarded, ['/files', ...List.filled(4, '/chat/completions')]);
+  expect(preview.statusCode, 200);
+  expect(preview.headers['cache-control'], 'no-store');
+  expect(unauthorized.statusCode, 404);
+  expect(invalid.statusCode, 400);
+  expect(submit.statusCode, 200);
+  final rows = RegExp(
+    r'<fieldset>.*?</fieldset>',
+    dotAll: true,
+  ).allMatches(preview.body).map((match) => match[0]!).toList();
+  expect(rows, hasLength(3));
+  expect(rows[0], contains('第 17 题'));
+  expect(rows[0], contains('&lt;script&gt;synthetic-r02-candidate-only'));
+  expect(rows[0], isNot(contains(candidateOnly)));
+  expect(rows[0].split('<h2>最终展示</h2>').last, contains(answerText));
+  expect(
+    rows[0].split('<h2>最终展示</h2>').last,
+    isNot(contains('candidate-only')),
+  );
+  expect(rows[1], contains('第 18 题'));
+  expect(rows[1], contains('首轮'));
+  expect(rows[1], contains('重试'));
+  expect(
+    rows[1].split('<h2>最终展示</h2>').first,
+    contains('synthetic-r02-rejected-answer'),
+  );
+  expect(rows[1].split('<h2>最终展示</h2>').last, contains('待核对'));
+  expect(rows[2], contains('第 22 题'));
+  expect(rows[2], contains('该题无最终展示条目'));
   final files = await directory.list().toList();
   expect(files, hasLength(3));
   final report = files.whereType<File>().singleWhere(
@@ -308,6 +385,8 @@ Future<void> _preflightR02Report() async {
     key,
     fileId,
     answerText,
+    'synthetic-r02-candidate-only',
+    'synthetic-r02-rejected-answer',
     image.path,
     'baselineRequest',
     'finalAnswer',
@@ -315,17 +394,28 @@ Future<void> _preflightR02Report() async {
     expect(contents, isNot(contains(value)));
   }
   final result = (jsonDecode(contents)['results'] as List).single as Map;
-  expect(result['requests'], 4);
+  expect(result['requests'], 5);
   expect(result.containsKey('response'), isFalse);
   expect(result.containsKey('failure'), isFalse);
+  expect(result['review'], {
+    'status': 'submitted',
+    'questions': [
+      {'label': '17', 'verdict': 'correct'},
+      {'label': '18', 'verdict': 'pending'},
+      {'label': '22', 'verdict': 'missing'},
+    ],
+  });
   expect((result['calls'] as List).last, containsPair('prompt_tokens', 10));
   expect((result['calls'] as List).last, containsPair('finish', 'stop'));
 }
+
+class _R02LoopbackOverrides extends HttpOverrides {}
 
 Future<void> _compareWithApplication({
   Map<String, String>? environment,
   http.Client Function()? createTransportClient,
   Directory? reportDirectory,
+  void Function(Uri)? onReviewReady,
 }) async {
   final env = environment ?? Platform.environment;
   final r02 = env['HEXA_COMPARISON_R02'] == '1';
@@ -363,9 +453,15 @@ Future<void> _compareWithApplication({
           cases.any(
             (item) =>
                 item['image'] is! String ||
-                (item['image'] as String).trim().isEmpty,
+                (item['image'] as String).trim().isEmpty ||
+                item['id'] is! String ||
+                !RegExp(r'^[a-zA-Z0-9_-]{1,32}$')
+                    .hasMatch(item['id'] as String) ||
+                r02ReviewLabels(item['review_labels']) == null,
           ))) {
-    fail('R02 accepts up to two batches, each with a single image.');
+    fail(
+      'R02 needs up to two batches with a short ID, one image and review_labels.',
+    );
   }
   final save = !r02 && env['HEXA_COMPARISON_SAVE_ANSWERS'] == '1';
   final directory = reportDirectory?.path ?? 'build/chemistry';
@@ -379,6 +475,8 @@ Future<void> _compareWithApplication({
   final pairedCases = <Map<String, Object?>>[];
   for (final item in cases) {
     final limits = r02 ? _R02BatchLimits() : null;
+    final labels = r02 ? r02ReviewLabels(item['review_labels'])! : null;
+    final candidates = <R02Candidate>[];
     Map<String, Object?>? baseline;
     final events = <String>[];
     final requests = <Map<String, Object?>>[];
@@ -415,6 +513,7 @@ Future<void> _compareWithApplication({
         saveAnswers: save,
         key: key,
         delegate: createTransportClient?.call(),
+        onCandidate: r02 ? candidates.add : null,
       ),
       onDiagnostic: (event) {
         if (!r02) events.add(event);
@@ -476,6 +575,17 @@ Future<void> _compareWithApplication({
           ? error.name
           : error.runtimeType.toString();
     }
+    watch.stop();
+    final grades = labels == null
+        ? null
+        : await reviewR02Batch(
+            labels: labels,
+            candidates: candidates,
+            answers: response?.answers ?? const [],
+            onReady:
+                onReviewReady ??
+                (uri) => stdout.writeln('R02 ${item['id']} 本地阅卷 $uri'),
+          );
     results.add({
       'id': item['id'],
       'group': 'A',
@@ -485,6 +595,16 @@ Future<void> _compareWithApplication({
       'calls': requests,
       'milliseconds': watch.elapsedMilliseconds,
       'failure': ?failure,
+      if (labels != null)
+        'review': {
+          'status': grades == null ? 'unreviewed' : 'submitted',
+          'questions':
+              grades ??
+              [
+                for (final label in labels)
+                  {'label': label, 'verdict': 'unreviewed'},
+              ],
+        },
       if (save && response != null)
         'response': jsonDecode(
           _redact(response.toJson()['content']! as String, key),
@@ -503,6 +623,7 @@ Future<void> _compareWithApplication({
       const JsonEncoder.withIndent('  ')
           .convert({'source': 'liveApplication', 'results': results}),
     );
+    if (r02 && grades == null) break;
   }
   if (r02) return;
   final groups = env['HEXA_COMPARISON_GROUPS'];
@@ -527,12 +648,12 @@ Future<void> _compareWithApplication({
       if (save) '--save-answers',
     ],
   ]);
-  final stdout = utf8.decoder.bind(process.stdout).join();
+  final planJson = utf8.decoder.bind(process.stdout).join();
   final stderr = utf8.decoder.bind(process.stderr).join();
   process.stdin.write(jsonEncode({'cases': pairedCases}));
   await process.stdin.close();
   final status = await process.exitCode;
-  await File('$base-plan.json').writeAsString(await stdout);
+  await File('$base-plan.json').writeAsString(await planJson);
   final error = await stderr;
   if (status != 0) fail('Direct comparison failed: $error');
 }
@@ -572,11 +693,13 @@ class _ComparisonTransport extends http.BaseClient {
     required this.saveAnswers,
     required this.key,
     http.Client? delegate,
+    this.onCandidate,
   }) : _delegate = delegate ?? http.Client();
 
   final Map<String, Object?> Function(http.BaseRequest) onStart;
   final bool saveAnswers;
   final String key;
+  final void Function(R02Candidate)? onCandidate;
   final http.Client _delegate;
 
   @override
@@ -696,6 +819,13 @@ class _ComparisonTransport extends http.BaseClient {
       record['jsonParsed'] = false;
     }
     if (saveAnswers) record['finalAnswer'] = _redact(finalAnswer, key);
+    if (record['stage'] case 'answer' || 'answer_retry'
+        when finalAnswer.isNotEmpty) {
+      onCandidate?.call((
+        stage: record['stage'] as String,
+        content: finalAnswer,
+      ));
+    }
   }
 
   @override
