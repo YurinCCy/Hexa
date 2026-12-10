@@ -15,6 +15,10 @@
 
 ## 协作者接下来要做什么
 
+2026 年 12 月 10 日，路线图 R01 **离线通过**。基线为 `main` / `7ff2353`，开发版本 `1.5.2+51`。新增单个 Ubuntu CI 作业，随 PR 或推送至 `main` 触发，固定 Flutter 3.50.1（Dart 3.14.0）和 Node.js 24.21.0（npm 11.19.0）。作业复用现有检查入口，并在重建后检查 `assets/chemistry/` 的差异与未跟踪文件。 [CI 配置](../.github/workflows/ci.yml)
+
+本轮 Windows 本地使用已有缓存按锁文件安装依赖。静态分析无问题，Flutter 测试 **214/214**、化学工具测试 **38/38**。两份重建的 JS 与 HEAD 逐字节一致，另在临时目录确认检查能发现改动或漏纳入版本控制的资产。真实 API 请求 **0**，费用 **0**。GitHub Actions 尚未运行，首次提交后应先查看 Linux CI 结果，再按路线图安排 R02。
+
 P0（阻止错误路线展示）与 P1（校验填空的结构与名称）的代码、回归测试与本地验证已于 2026 年 12 月 6 日完成，基线为 `b002d75`，实施与测试记录见[问题记录第 48 节](../ISSUES.md)。两项尚未用原图 4 和第 17、18、22 题做真实链路复测，线上验收条件仍按 P0/P1 条目执行。
 
 | 优先级 | 要做的工作 | 验收条件 |
@@ -26,13 +30,19 @@ P0（阻止错误路线展示）与 P1（校验填空的结构与名称）的代
 
 ## 接手后的本地检查
 
+使用与 CI 相同的工具链，在仓库根目录运行。首次安装依赖需要访问软件包源。缓存齐全后，可以为依赖安装命令加上 `--offline`。
+
 ```text
-flutter pub get
-npm ci --prefix tools/chemistry
+flutter pub get --enforce-lockfile
+npm ci --no-audit --prefix tools/chemistry
 npm run build --prefix tools/chemistry
+git diff --exit-code --stat HEAD -- assets/chemistry/
+git ls-files --others --exclude-standard -- assets/chemistry/
 npm test --prefix tools/chemistry
 flutter analyze --no-pub
 flutter test --no-pub
 ```
+
+资产一致性检查通过时，`git diff` 返回 0，`git ls-files` 无输出。
 
 改动绘图或校验生成器时一并提交对应的 `assets/chemistry/` 打包文件。模型权重、签名配置和 API Key 使用本地文件或系统安全存储。真实测试先估算请求与费用，再使用获准的非敏感材料。本地 `build/reports/` 会保留运行证据，因此全新克隆可使用仓库中的公开、自编和模拟样本起步。构建说明见 [README](../README.md)；付费基准的参数和计费方式见 [基准运行说明](chemistry-benchmark.md#复现与计费)。
