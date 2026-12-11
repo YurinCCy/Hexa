@@ -2160,6 +2160,118 @@ void main() {
     expect(requests.last.body, requests.first.body);
   });
 
+  const sideReactions =
+      '环己酮比乙酸乙酯更容易形成烯醇负离子，因此乙酸乙酯作为烯醇负离子供体的自 Claisen 缩合相对不利。'
+      '环己酮的自羟醛加成可逆，羟醛加成产物可以返回环己酮。';
+  const drivingForce =
+      '交叉缩合得到的 β-二酮在两个羰基之间有酸性氢。乙醇钠脱去这个氢，形成共振稳定的烯醇盐，'
+      '消耗中性的交叉缩合产物，使平衡向交叉缩合产物方向移动。';
+  const alternativeExplanation =
+      '交叉反应生成了1,3-二羰基化合物。随后乙氧基夺去它最酸的氢，使它以盐的形式留下。'
+      '被移走的中性分子由正向反应不断补充，因此交叉缩合更有利。';
+  const incompleteExplanationNotice = '解释不完整。尚需说明交叉缩合产物去质子化如何推动平衡。';
+  for (final (name, explanation, incomplete) in [
+    ('缺少产物去质子化说明', sideReactions, true),
+    (
+      '只说明底物去质子化',
+      '$sideReactions'
+          '乙醇钠使环己酮去质子化，随后形成交叉缩合产物。',
+      true,
+    ),
+    ('完整解释', '$sideReactions$drivingForce', false),
+    ('完整解释的等义表述', '$sideReactions$alternativeExplanation', false),
+    (
+      '先表述乙氧基的作用',
+      '$sideReactions'
+          '乙氧基夺去交叉缩合产物中间的氢，把中性产物移出平衡，因此正向反应继续。',
+      false,
+    ),
+    ('同题号的其他问答', '丙酮形成烯醇负离子后与苯甲醛发生加成。', false),
+  ]) {
+    testWidgets('R02 六、2 $name', (tester) async {
+      FlutterSecureStorage.setMockInitialValues({
+        'deepseek_api_key': 'test-key',
+      });
+      const label = '六、2';
+      final stages = <String>[];
+      final history = _MemoryHistory();
+      final deepSeek = DeepSeekClient(
+        createClient: () => MockClient((request) async {
+          if (request.url.path == '/files') {
+            stages.add('upload');
+            return http.Response('{"id":"file-api-six-two-mock"}', 201);
+          }
+          expect(request.url.path, '/chat/completions');
+          expect(request.body, contains('file-api-six-two-mock'));
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final system = (body['messages'] as List).first['content'] as String;
+          if (system.contains('本轮只记录原题题号')) {
+            stages.add('inventory');
+            return _reply(
+              '',
+              questions: [
+                {'label': label, 'kind': 'discussion', 'synthesis': false},
+              ],
+            );
+          }
+          expect(stages, ['upload', 'inventory']);
+          stages.add('answer');
+          return _reply(
+            '',
+            answers: [
+              {'label': label, 'question_id': '1', 'markdown': explanation},
+            ],
+          );
+        }),
+      );
+      await tester.pumpWidget(
+        HexaApp(
+          history: history,
+          deepSeek: deepSeek,
+          pickAttachments: (source, _) async {
+            expect(source, AttachmentSource.photos);
+            return [
+              XFile.fromData(
+                base64Decode(
+                  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGfcAAAAASUVORK5CYII=',
+                ),
+                path: 'synthetic.png',
+              ),
+            ];
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('添加附件'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('选择图片'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '请按题图原题号解释各小问。');
+      await tester.tap(find.byTooltip('发送'));
+      await _pumpUntilVisible(
+        tester,
+        find.byWidgetPredicate(
+          (widget) => widget is MarkdownBody && widget.data == explanation,
+        ),
+      );
+
+      expect(stages, ['upload', 'inventory', 'answer']);
+      expect(find.text(label), findsOneWidget);
+      expect(
+        find.text(incompleteExplanationNotice),
+        incomplete ? findsOneWidget : findsNothing,
+      );
+      final answer = history.sessions.single.messages.last.answers.single;
+      expect(answer.text, explanation);
+      expect(answer.routeNote, incomplete ? incompleteExplanationNotice : '');
+      expect(answer.needsRouteReview, isFalse);
+      expect(
+        QuestionAnswer.parse(answer.toJson())?.routeNote,
+        answer.routeNote,
+      );
+    });
+  }
+
   testWidgets(
     'Image and document uploads feed chat and are reused after failure',
     (tester) async {

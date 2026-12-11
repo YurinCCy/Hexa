@@ -216,6 +216,7 @@ class QuestionAnswer {
     List<MoleculeStructure>? materials,
     String? explanation,
     SynthesisRoute? revisedRoute,
+    String? note,
     bool ordinary = false,
   }) => QuestionAnswer(
     label,
@@ -225,7 +226,7 @@ class QuestionAnswer {
     molecules: molecules,
     electronArrows: electronArrows,
     synthesis: !ordinary && synthesis,
-    routeNote: ordinary && synthesis ? '' : routeNote,
+    routeNote: note ?? (ordinary && synthesis ? '' : routeNote),
     questionId: questionId,
     sourceStart: materials == null
         ? sourceStart
@@ -4969,6 +4970,50 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。未通过的检查：$no
     ];
   }
 
+  static final _esterSelfCondensation = RegExp(
+    r'自(?:身|我)?的?(?:claisen|克莱森)|乙酸乙酯[^。！？!?；;]{0,36}自(?:身|我)?的?缩合',
+  );
+  static final _crossCondensationProduct = RegExp(
+    r'交叉(?:缩合|反应)?(?:的|所得的?)?(?:产物|生成物)|'
+    r'(?:β|1[,，]3)[-－‐–]?(?:二酮|二羰基)|(?:两|2)个羰基(?:之间|中间)|'
+    r'中性(?:的)?(?:交叉缩合)?(?:产物|生成物)',
+  );
+  static final _productProtonLoss = RegExp(
+    r'(?:去|脱)质子|酸性(?:氢|质子)|(?:脱去|夺去|夺取|抽走|失去)[^。！？!?；;]{0,10}(?:氢|质子)|'
+    r'(?:氢|质子)[^。！？!?；;]{0,8}(?:交给|转移给|被夺走)|'
+    r'烯醇(?:盐|负离子)|成盐|盐的形式|转(?:为|成)[^。！？!?；;]{0,6}(?:盐|负离子|阴离子)',
+  );
+  static final _removeProtonVerb = RegExp(r'(?:脱去|夺去|夺取|抽走|移走)(?:了)?$');
+  static final _protonGroup = RegExp(r'^[^，,。]{0,18}(?:氢|质子)');
+
+  static String? _crossCondensationExplanationNote(QuestionAnswer answer) {
+    if (answer.routeNote.isNotEmpty || _questionKey(answer.label) != '六、2') {
+      return null;
+    }
+    final text = answer.text.replaceAll(RegExp(r'\s+'), '').toLowerCase();
+    if (!text.contains('环己酮') ||
+        !text.replaceAll('乙酰乙酸乙酯', '').contains('乙酸乙酯') ||
+        !text.contains(RegExp(r'自(?:身|我)?的?羟醛')) ||
+        !_esterSelfCondensation.hasMatch(text)) {
+      return null;
+    }
+    // Product-side evidence is enough to withhold this narrow warning.
+    final clauses = text.split(RegExp(r'[。！？!?；;]'));
+    final discussesProduct = clauses.indexed.any((entry) {
+      final (index, clause) = entry;
+      final product = _crossCondensationProduct.firstMatch(clause);
+      if (product == null) return false;
+      final explanation = clause.substring(product.end);
+      final next = index + 1 < clauses.length ? clauses[index + 1] : '';
+      return _productProtonLoss.hasMatch(explanation) ||
+          (_removeProtonVerb.hasMatch(clause.substring(0, product.start)) &&
+              _protonGroup.hasMatch(explanation)) ||
+          (!next.contains(RegExp(r'环己酮|乙酸乙酯')) &&
+              _productProtonLoss.hasMatch(next));
+    });
+    return discussesProduct ? null : '解释不完整。尚需说明交叉缩合产物去质子化如何推动平衡。';
+  }
+
   static ChatMessage _orderedBatch(
     List<_AttachmentQuestion> questions,
     Map<String, QuestionAnswer> answers,
@@ -5043,10 +5088,13 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。未通过的检查：$no
                   : '这道小题暂未得到解答。',
               reviewCandidates: candidates(entry.key),
             )
-          else
-            ?answers[entry.key]?.withLabel(
+          else if (answers[entry.key] case final answer?)
+            answer.withLabel(
               entry.value,
               candidates: candidates(entry.key),
+              note: image && references[entry.key]?.kind == 'discussion'
+                  ? _crossCondensationExplanationNote(answer)
+                  : null,
             ),
       ],
     );
