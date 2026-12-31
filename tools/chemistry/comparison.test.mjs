@@ -31,6 +31,20 @@ test('direct B preserves the captured body, and ablations preserve the requested
   assert.ok(plan.estimatedUsd > 0);
 });
 
+test('Flash off and high can omit max_tokens with distinct defaults reserved for cost', () => {
+  const { max_tokens: _, ...baselineRequest } = basic;
+  const item = { id: 'provider-defaults', baselineRequest, inputTokenEstimate: 100 };
+  const { tasks, estimatedUsd } = planComparison([item], ['B', 'thinking']);
+  assert.deepEqual(tasks.map((task) => task.outputTokensForEstimate), [8_192, 65_536]);
+  assert.ok(tasks.every((task) => !Object.hasOwn(task.request, 'max_tokens')));
+  assert.ok(Math.abs(estimatedUsd - 0.0885336) < 1e-10);
+
+  assert.throws(() => planComparison([item], ['effort']), /unsupported request profile/);
+  assert.throws(() => planComparison([{
+    ...item, baselineRequest: { ...baselineRequest, max_tokens: null },
+  }], ['B']), /unsupported request profile/);
+});
+
 test('provider reply diagnostics distinguish SSE corruption, usage, length and final text', () => {
   const response = readModelReply([
     'data: {bad-json}',

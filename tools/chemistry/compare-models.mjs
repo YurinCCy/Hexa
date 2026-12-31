@@ -62,15 +62,25 @@ function requestFor(group, item, other) {
   };
 }
 
-function checkRequest(request, id) {
+function checkRequest(request, id, group) {
+  let outputTokensForEstimate = request.max_tokens;
+  if (!Object.hasOwn(request, 'max_tokens') && request.model === 'deepseek-flash' &&
+      ['B', 'thinking'].includes(group)) {
+    // DeepSeek documents different defaults when max_tokens is omitted.
+    if (request.thinking?.type === 'disabled') outputTokensForEstimate = 8_192;
+    if (request.thinking?.type === 'enabled' && request.reasoning_effort === 'high') {
+      outputTokensForEstimate = 65_536;
+    }
+  }
   if (typeof request.model !== 'string' || !request.model ||
-      !Number.isSafeInteger(request.max_tokens) || request.max_tokens < 1 ||
+      !Number.isSafeInteger(outputTokensForEstimate) || outputTokensForEstimate < 1 ||
       !Array.isArray(request.messages) || request.messages.length < 2 ||
       request.messages[0]?.role !== 'system' ||
       request.messages.some((message) => !['system', 'user', 'assistant'].includes(message?.role)) ||
       ['tools', 'tool_choice', 'web_search_options', 'safety_check'].some((option) => option in request)) {
     throw new Error(`Invalid or unsupported request profile for ${id}`);
   }
+  return outputTokensForEstimate;
 }
 
 export function planComparison(cases, groups, repeats = 1, other) {
@@ -89,15 +99,15 @@ export function planComparison(cases, groups, repeats = 1, other) {
         unavailable.push({ id: item.id, group });
         continue;
       }
-      checkRequest(request, item.id);
+      const outputTokensForEstimate = checkRequest(request, item.id, group);
       const price = group === 'G' ? other.price : request.model === proModel ? proPrice : flashPrice;
       const inputEstimate = item.inputTokenEstimate ?? 16_000;
       if (!Number.isSafeInteger(inputEstimate) || inputEstimate < 1) throw new Error('Invalid input token estimate');
       const split = group === 'split';
-      const estimatedUsd = (inputEstimate * price[0] + request.max_tokens * price[1] +
-        (split ? (inputEstimate + request.max_tokens) * price[0] + 8_000 * price[1] : 0)) / 1e6;
+      const estimatedUsd = (inputEstimate * price[0] + outputTokensForEstimate * price[1] +
+        (split ? (inputEstimate + outputTokensForEstimate) * price[0] + 8_000 * price[1] : 0)) / 1e6;
       for (let repetition = 1; repetition <= repeats; repetition++) {
-        tasks.push({ id: item.id, group, repetition, request, estimatedUsd, price, calls: split ? 2 : 1 });
+        tasks.push({ id: item.id, group, repetition, request, estimatedUsd, outputTokensForEstimate, price, calls: split ? 2 : 1 });
       }
     }
   }
@@ -229,9 +239,10 @@ async function main() {
   const summary = {
     groups: values.groups.split(','), repeats: Number(values.repeats),
     requests: plan.requests, estimatedUsd: plan.estimatedUsd, unavailable: plan.unavailable,
-    profiles: plan.tasks.map(({ id, group, repetition, request, calls }) => ({
+    profiles: plan.tasks.map(({ id, group, repetition, request, calls, outputTokensForEstimate }) => ({
       id, group, repetition, calls, model: request.model, thinking: request.thinking?.type,
       effort: request.reasoning_effort, maxTokens: request.max_tokens,
+      ...(request.max_tokens === undefined ? { estimatedDefaultMaxTokens: outputTokensForEstimate } : {}),
       responseFormat: request.response_format?.type, stream: request.stream,
       expectsJson: request.response_format?.type === 'json_object' || /\bJSON\b/iu.test(request.messages[0].content),
     })),
