@@ -1,0 +1,76 @@
+{
+  "source": "R03 固定四题。以下各组回复均为自编控制样本。烯烃题故意翻转一个立体中心，羰基题故意遗漏 B–H 供电子键。described 由人工按结论顺序独立标注，仅供评分。",
+  "reverseRubric": {
+    "id": "q15-reverse-formylation",
+    "kind": "反应预测",
+    "standardizedQuestion": "填空 (a) + (b)，经 NaOEt 处理，再用 H3O⁺ 酸化，得到 Ph–CH₂–CH₂–CH(CHO)–COOEt。印刷产物 SMILES 为 CCOC(=O)C(CCc1ccccc1)C=O，构型未指定。给出两空的完整结构，可交换两空顺序，并简述新键在哪两处原子之间形成及酸化作用。",
+    "expectedSmiles": [
+      "CCOC=O",
+      "CCOC(=O)CCCc1ccccc1"
+    ],
+    "unorderedSmiles": true,
+    "criteria": {
+      "product": "两个反应物分别为甲酸乙酯和 4-苯基丁酸乙酯。",
+      "mechanism": "由 4-苯基丁酸乙酯的 α 碳进攻甲酸乙酯羰基碳并形成 C–C 键，保留原芳基侧链和乙酯。",
+      "condition": "乙醇钠作用后酸化使中间盐质子化，保留题给结构和步骤。"
+    },
+    "references": [
+      "https://www.orgsyn.org/demo.aspx?prep=CV3P0300"
+    ],
+    "requiresEncoding": true
+  },
+  "coverageNames": {
+    "sn2-inversion": "(R)-2-丁醇",
+    "alkyne-cis-hexene": "(Z)-3-己烯",
+    "eas-acetophenone": "间硝基苯乙酮",
+    "grignard-methyl-benzoate": "3-苯基-3-戊醇",
+    "epoxide-methoxide": "1-甲氧基-2-丙醇",
+    "ester-saponification": "丙酸根、乙醇",
+    "enolate-kinetic": "6-甲基环己-1-烯-1-醇负离子",
+    "aldol-cold-propanal": "3-羟基-2-甲基戊醛",
+    "pinacol-rearrangement": "频哪酮",
+    "oxidation-primary-alcohol": "戊醛、戊酸",
+    "retro-secondary-alcohol": "1-苯基丙-1-醇",
+    "ester-nmr": "乙酸乙酯"
+  },
+  "samples": [
+    {
+      "id": "q15-reverse-formylation",
+      "rule": "completion",
+      "markdown": "结论：4-苯基丁酸乙酯、甲酸乙酯\n乙醇钠使前者形成烯醇负离子，α 碳进攻后者的羰基碳并形成 C–C 键。酸化使中间盐质子化，保留芳基侧链与乙酯。",
+      "checks": {"product":true,"mechanism":true,"condition":true},
+      "described": ["CCOC(=O)CCCc1ccccc1","CCOC=O"],
+      "joint": {"molecules":[{"name":"4-苯基丁酸乙酯","smiles":"CCOC(=O)CCCc1ccccc1"},{"name":"甲酸乙酯","smiles":"CCOC=O"}],"route":null}
+    },
+    {
+      "id": "alkene-anti-addition",
+      "rule": "stereo",
+      "markdown": "结论：(2R,3S)-2,3-二溴丁烷\n经三元溴鎓离子反式加成，因内部对称性只生成一种内消旋体，不是外消旋混合物。",
+      "checks": {"product":true,"intermediate":true,"stereoselectivity":true,"configurations":true},
+      "described": ["C[C@@H](Br)[C@@H](Br)C"],
+      "joint": {"molecules":[{"name":"(2R,3S)-2,3-二溴丁烷","smiles":"C[C@@H](Br)[C@H](Br)C"}],"route":null}
+    },
+    {
+      "id": "carbonyl-hydride",
+      "rule": "mechanism",
+      "markdown": "结论：3-戊醇\n氢负离子进攻羰基碳，羰基 π 电子移向氧。质子化前氧带一个负电荷。",
+      "checks": {"product":true,"intermediate":true,"arrowStart":false,"arrowEnd":true},
+      "described": ["CCC(O)CC"],
+      "joint": {"molecules":[{"name":"3-戊醇","smiles":"CCC(O)CC"}],"route":null}
+    },
+    {
+      "id": "three-carbon-synthesis",
+      "rule": "synthesis",
+      "markdown": "结论：1-戊醇\n1-溴丙烷与镁在无水乙醚中生成正丙基溴化镁。在无水条件下进攻环氧乙烷，开环引入两个碳，最后酸性水解。",
+      "checks": {"route":true,"constraints":true,"condition":true},
+      "described": ["CCCCCO"],
+      "joint": {
+        "molecules":[{"name":"1-戊醇","smiles":"CCCCCO"}],
+        "route":{"start":{"name":"1-溴丙烷","smiles":"CCCBr"},"steps":[
+          {"reaction":"制备格氏试剂","reagents":"Mg","conditions":"无水乙醚","workup":"","product":{"name":"正丙基溴化镁","smiles":"CCC[Mg]Br"}},
+          {"reaction":"开环增碳","reagents":"环氧乙烷","conditions":"无水乙醚","workup":"酸性水解","product":{"name":"1-戊醇","smiles":"CCCCCO"}}
+        ]}
+      }
+    }
+  ]
+}
