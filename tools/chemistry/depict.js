@@ -334,6 +334,25 @@ function matchesReactants(reactants, ...smiles) {
 }
 
 function worksheetProductCheck(kind, reactants, product) {
+  if (kind === 'blank_ethyl_formate_formylation') {
+    if (product.getFragments().length !== 1) return null;
+    // A single neutral alpha-formyl ethyl ester with a carbon substituent.
+    const matches = fragmentMatches(product, '[OX1]=[CX3H1][CX4H1]([#6])[CX3](=[OX1])[OX2][CH2][CH3]');
+    if (matches.length !== 1) return null;
+    const [oxygen, formyl, alpha] = matches[0];
+    product.ensureHelperArrays(Molecule.cHelperParities);
+    if ([Molecule.cAtomParity1, Molecule.cAtomParity2].includes(product.getAtomParity(alpha))) return null;
+    let oxygens = 0;
+    for (let atom = 0; atom < product.getAllAtoms(); atom++) {
+      const element = product.getAtomicNo(atom);
+      if (product.getAtomCharge(atom) !== 0 || product.getAtomMass(atom) !== 0 || ![1, 6, 8].includes(element)) return null;
+      if (element === 8) oxygens++;
+    }
+    if (oxygens !== 3) return null;
+    const ester = product.getCompactCopy();
+    ester.deleteAtoms([oxygen, formyl]);
+    return matchesReactants(reactants, 'O=COCC', ester.toIsomericSmiles());
+  }
   if (kind === 'blank_lactone_phenylgrignard') {
     if (!matchesReactants(reactants, 'O=C1OCCC1', '[Mg](Br)c1ccccc1')) return null;
     return product.getIDCode() === Molecule.fromSmiles('OCCCC(O)(c1ccccc1)c2ccccc2').getIDCode();

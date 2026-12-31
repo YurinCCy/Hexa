@@ -8,6 +8,20 @@ import { restoreSketchDraft, sketchDraft, sketchSmiles } from './sketch_molecule
 
 import '../../assets/chemistry/depict.js';
 
+test('checks both reactants of ester alpha-formylation against the printed product', () => {
+  const product = 'CCOC(=O)C(CCc1ccccc1)C=O';
+  const checks = JSON.parse(globalThis.hexaRouteStepChecks([
+    ['blank_ethyl_formate_formylation', 'O=COCC.CCOC(=O)CCCc1ccccc1', product],
+    ['blank_ethyl_formate_formylation', 'c1ccccc1CCCC(=O)OCC.CCOC=O', product],
+    ['blank_ethyl_formate_formylation', 'O=COCC.CCOC(=O)CCc1ccccc1', product],
+    ['blank_ethyl_formate_formylation', 'CC(=O)OCC.CCOC(=O)CCCc1ccccc1', product],
+    ['blank_ethyl_formate_formylation', 'O=COCC.CCOC(=O)CCCc1ccccc1', 'CCOC(=O)CCCc1ccccc1'],
+    ['blank_ethyl_formate_formylation', 'O=COCC.CCOC(=O)CCCc1ccccc1', 'CCOC(=O)[C@H](CCc1ccccc1)C=O'],
+    ['blank_ethyl_formate_formylation', 'O=COCC.CCOC(=O)CCCc1ccccc1', 'CCOC(=O)C(CCc1ccccc1)[13CH]=O'],
+  ]));
+  assert.deepEqual(checks, [true, true, false, false, null, null, null]);
+});
+
 test('distinguishes aryl-amine chain length and rejects direct anhydride formation from a monoacid', () => {
   const checks = JSON.parse(globalThis.hexaRouteStepChecks([
     ['aryl_nitrogen_bonds:3', 'CNCCc1ccccc1', 'CNCCc1ccccc1'],

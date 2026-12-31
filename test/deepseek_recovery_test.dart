@@ -147,6 +147,430 @@ void main() {
     );
   }
 
+  for (final (description, shortChain, conflictingProduct) in [
+    ('accepts a verified pair despite conflicting candidates', false, false),
+    ('holds a short chain even when both candidates agree', true, false),
+    ('holds the pair when the printed product disagrees', false, true),
+  ]) {
+    test('Reverse completion $description', () async {
+      const product = 'CCOC(=O)C(CCc1ccccc1)C=O';
+      const formate = 'O=COCC';
+      const short = 'CCOC(=O)CCc1ccccc1';
+      final ester = shortChain ? short : 'CCOC(=O)CCCc1ccccc1';
+      var checks = 0;
+      final reply = await DeepSeekClient(
+        identifyMolecules: (values) async => values,
+        checkRouteStructures: (steps) async {
+          checks++;
+          expect(steps.single, (
+            'blank_ethyl_formate_formylation',
+            '$formate.$ester',
+            product,
+          ));
+          return [!shortChain];
+        },
+        createClient: () => MockClient((request) async {
+          final messages = jsonDecode(request.body)['messages'] as List;
+          final system = messages.first['content'] as String;
+          if (system.contains('本轮只记录原题题号')) {
+            return _reply(
+              jsonEncode({
+                'questions': [
+                  {'label': '15', 'kind': 'completion', 'blanks': 2},
+                ],
+              }),
+            );
+          }
+          if (system.contains('独立核对这些题号对应的反应')) {
+            return _reply(
+              jsonEncode({
+                'checks': [
+                  {
+                    'question_id': '1',
+                    'blanks': [formate, short],
+                    'blank_side': 'reactant',
+                    'printed_product': conflictingProduct
+                        ? 'CCOC(=O)C(Cc1ccccc1)C=O'
+                        : product,
+                    'reactant_rule': 'ethyl_formate_formylation',
+                  },
+                ],
+              }),
+            );
+          }
+          return _reply(
+            jsonEncode({
+              'answers': [
+                {
+                  'question_id': '1',
+                  'label': '15',
+                  'kind': 'completion',
+                  'source_target': product,
+                  'markdown': '按两空顺序填写反应物。',
+                  'molecules': [
+                    {'name': '(a)', 'smiles': formate},
+                    {'name': '(b)', 'smiles': ester},
+                  ],
+                  'blank_inputs': [[], []],
+                },
+              ],
+            }),
+          );
+        }),
+      ).answer(apiKey: 'fixture', messages: _worksheet());
+      final answer = reply.answers.single;
+      expect(answer.label, '15');
+      if (shortChain || conflictingProduct) {
+        expect(answer.molecules, isEmpty);
+        expect(answer.blankNotes, hasLength(2));
+        expect(answer.blankNotes, everyElement(isNotNull));
+      } else {
+        expect(answer.molecules.map((item) => item.smiles), [formate, ester]);
+        expect(answer.blankNotes, isEmpty);
+      }
+      expect(checks > 0, !conflictingProduct);
+    });
+  }
+
+  group('Confirmed worksheet completion', () {
+    const printedProduct = 'CCOC(=O)C(CCc1ccccc1)C=O';
+    const formate = 'CCOC=O';
+    const ester = 'CCOC(=O)CCCc1ccccc1';
+    const diester = 'CCOC(=O)CCCCCC(=O)OCC';
+    const cyclicEster = 'CCOC(=O)C1CCCCC1=O';
+    const ketone = 'O=C1CCCCC1';
+
+    Future<ChatMessage> solve({
+      required String label,
+      required String confirmation,
+      required Map<String, Object?> evidence,
+      required Map<String, Object?> answer,
+      CheckRouteStructures? check,
+      bool invalidFirstAnswer = false,
+    }) async {
+      final stages = <String>[];
+      final reply =
+          await DeepSeekClient(
+            identifyMolecules: (values) async => values,
+            checkRouteStructures: check,
+            createClient: () => MockClient((request) async {
+              final messages = jsonDecode(request.body)['messages'] as List;
+              final system = messages.first['content'] as String;
+              final payload = jsonEncode(messages);
+              expect(payload, contains('file-api-fixture'));
+              expect(payload, isNot(contains('file-api-other')));
+              if (system.contains('本轮只记录原题题号')) {
+                stages.add('inventory');
+                return _reply(
+                  jsonEncode({
+                    'questions': [
+                      for (final number in ['15', '16'])
+                        {'label': number, 'kind': 'completion', 'blanks': 2},
+                    ],
+                  }),
+                );
+              }
+              expect(payload, contains(confirmation.split('\n').first));
+              expect(payload, contains(confirmation.split('\n').last));
+              expect(payload, isNot(contains('只清点这次追问')));
+              expect(system, contains(label == '15' ? '空位是反应物' : '空位是产物'));
+              expect(system, contains('优先于视觉转写'));
+              if (system.contains('独立核对这些题号对应的反应')) {
+                stages.add('evidence');
+                for (final field in [
+                  'molecules',
+                  'blank_inputs',
+                  'source_start',
+                  'source_target',
+                ]) {
+                  expect(
+                    system,
+                    isNot(contains(field)),
+                    reason: '核对不应要求 $field',
+                  );
+                }
+                expect(system, contains('"checks"'));
+                expect(system, contains('blanks'));
+                expect(system, contains('blank_checks'));
+                expect(
+                  system,
+                  contains(
+                    label == '15'
+                        ? 'printed_product'
+                        : 'blank_checks[0].reactants',
+                  ),
+                );
+                expect(system, isNot(contains('reactant_rule')));
+                return _reply(
+                  jsonEncode({
+                    'checks': [
+                      {'question_id': '1', ...evidence},
+                    ],
+                  }),
+                );
+              }
+              final retry = stages.last == 'answer';
+              stages.add('answer');
+              expect(system, contains('"answers"'));
+              expect(system, contains('molecules'));
+              expect(system, contains('blank_inputs'));
+              expect(
+                system,
+                contains(label == '15' ? 'source_target' : 'source_start'),
+              );
+              for (final field in [
+                '"checks"',
+                'blanks',
+                'blank_checks',
+                'printed_product',
+                'reactant_rule',
+              ]) {
+                expect(system, isNot(contains(field)), reason: '作答不应要求 $field');
+              }
+              if (retry) {
+                expect(payload, isNot(contains('先完成每题的路线字段')));
+                expect(payload, isNot(contains('补齐这些小题或其合成路线')));
+                expect(payload, contains('只重答这道填空题'));
+              } else if (invalidFirstAnswer) {
+                return _reply('not JSON');
+              }
+              return _reply(
+                jsonEncode({
+                  'answers': [
+                    {
+                      'label': label,
+                      'question_id': '1',
+                      'kind': 'completion',
+                      'markdown': '按空位顺序作答。',
+                      ...answer,
+                    },
+                    {
+                      'label': label == '15' ? '16' : '15',
+                      'markdown': '误附其他小题。',
+                    },
+                  ],
+                }),
+              );
+            }),
+          ).answer(
+            apiKey: 'fixture',
+            messages: [
+              ..._worksheet(),
+              const ChatMessage(ChatRole.assistant, '部分填空待核对。'),
+              if (label == '16') ...[
+                ChatMessage(
+                  ChatRole.user,
+                  '另一份题图',
+                  attachments: [
+                    ChatAttachment(
+                      name: '另一份.jpg',
+                      fileId: 'file-api-other',
+                      isImage: true,
+                      expiresAt: DateTime.now().add(const Duration(days: 1)),
+                    ),
+                  ],
+                ),
+                const ChatMessage(ChatRole.assistant, '另一份题图的回答。'),
+              ],
+              ChatMessage(
+                ChatRole.user,
+                '请重算${label == '16' ? '原图「题图.jpg」' : ''}第$label题\n$confirmation',
+              ),
+            ],
+          );
+      expect(stages, [
+        'inventory',
+        'evidence',
+        'answer',
+        if (invalidFirstAnswer || reply.answers.single.blankNotes.isNotEmpty)
+          'answer',
+      ]);
+      return reply;
+    }
+
+    for (final (description, wrongPair, changeConditions) in [
+      ('accepts the correct reactant pair', false, false),
+      ('holds a conflicting reactant pair', true, false),
+      ('holds an answer outside the confirmed conditions', false, true),
+    ]) {
+      test(description, () async {
+        final second = wrongPair ? 'CCOC(=O)CCC(=O)OCC' : ester;
+        final conditions = changeConditions ? 'NaOH → H3O+' : 'NaOEt → H3O+';
+        var checks = 0;
+        final reply = await solve(
+          label: '15',
+          confirmation: '已确认印刷产物 SMILES：$printedProduct\n箭头条件：$conditions',
+          evidence: {
+            'blanks': [formate, second],
+            'printed_product': 'O=CCc1ccccc1',
+            'reactant_rule': changeConditions
+                ? 'ethyl_formate_formylation'
+                : null,
+          },
+          answer: {
+            'source_target': printedProduct,
+            'molecules': [
+              {'name': '(a)', 'smiles': formate},
+              {'name': '(b)', 'smiles': second},
+            ],
+          },
+          check: (steps) async {
+            checks++;
+            expect(steps.single, (
+              'blank_ethyl_formate_formylation',
+              '$formate.$second',
+              printedProduct,
+            ));
+            return [!wrongPair];
+          },
+        );
+        final result = reply.answers.single;
+        expect(result.label, '15');
+        expect(checks, changeConditions ? 0 : greaterThan(0));
+        if (changeConditions || wrongPair) {
+          final message = changeConditions ? '箭头条件' : '反应物与已确认印刷产物';
+          expect(result.molecules, isEmpty);
+          expect(result.blankNotes, [contains(message), contains(message)]);
+        } else {
+          expect(result.molecules.map((item) => item.smiles), [formate, ester]);
+          expect(result.blankNotes, isEmpty);
+        }
+      });
+    }
+
+    void testProductBlanks(
+      String description, {
+      bool wrongSecond = false,
+      bool wrongSource = false,
+      bool missingBlanks = false,
+      bool invalidFirstAnswer = false,
+      bool aliasFields = false,
+    }) {
+      test(description, () async {
+        final reply = await solve(
+          label: '16',
+          invalidFirstAnswer: invalidFirstAnswer,
+          confirmation:
+              '已确认起始物 SMILES：$diester\n箭头条件：NaOEt → H3O+；OH-/H2O → H+、加热',
+          evidence: {
+            if (missingBlanks)
+              'molecules': [
+                {'name': '(a)', 'smiles': cyclicEster},
+                {'name': '(b)', 'smiles': ketone},
+              ]
+            else
+              'blanks': [cyclicEster, ketone],
+            'blank_checks': [
+              {
+                'reactants': [diester],
+              },
+              {'reactants': []},
+            ],
+          },
+          answer: {
+            'source_start': wrongSource ? 'CCOC(=O)CCCCC(=O)OCC' : diester,
+            'blank_inputs': [
+              [],
+              [diester],
+              [],
+            ],
+            'molecules': [
+              {'name': '庚二酸二乙酯', 'smiles': diester},
+              {
+                'name': '(a)',
+                (aliasFields ? '异构 smiles' : 'smiles'): cyclicEster,
+              },
+              {
+                'name': '(b)',
+                (aliasFields ? 'isomeric_smiles' : 'smiles'): wrongSecond
+                    ? 'O=C1CCCC1'
+                    : ketone,
+              },
+            ],
+          },
+        );
+        final result = reply.answers.single;
+        expect(result.label, '16');
+        if (missingBlanks) {
+          expect(result.molecules, isEmpty);
+          expect(result.blankNotes, [contains('独立读图'), contains('独立读图')]);
+          return;
+        }
+        if (wrongSource) {
+          expect(result.molecules, isEmpty);
+          expect(result.blankNotes, everyElement(contains('未能核对已确认的起始物')));
+          return;
+        }
+        expect(result.molecules.map((item) => item.smiles), [
+          cyclicEster,
+          if (!wrongSecond) ketone,
+        ]);
+        expect(
+          result.blankNotes,
+          wrongSecond ? [null, contains('产物结构不同')] : isEmpty,
+        );
+      });
+    }
+
+    testProductBlanks('keeps the confirmed substrate out of both slots');
+    testProductBlanks(
+      'accepts both SMILES aliases without another model request',
+      aliasFields: true,
+    );
+    testProductBlanks(
+      'still checks an alias against the independent second product',
+      aliasFields: true,
+      wrongSecond: true,
+    );
+    testProductBlanks(
+      'holds the disputed second slot and keeps the first slot',
+      wrongSecond: true,
+    );
+    testProductBlanks(
+      'holds both slots when a solver rewrites the confirmed substrate',
+      wrongSource: true,
+    );
+    testProductBlanks(
+      'does not use answer-shaped molecules as independent blanks',
+      missingBlanks: true,
+    );
+    testProductBlanks(
+      'keeps the completion format on an invalid reply retry',
+      invalidFirstAnswer: true,
+    );
+
+    test(
+      'does not send a confirmed filling request without an original image',
+      () async {
+        final client = DeepSeekClient(
+          createClient: () {
+            fail(
+              'No HTTP client should be opened for an unbound confirmation.',
+            );
+          },
+        );
+        await expectLater(
+          client.answer(
+            apiKey: 'fixture',
+            messages: const [
+              ChatMessage(
+                ChatRole.user,
+                '请重算第15题\n已确认印刷产物 SMILES：$printedProduct\n箭头条件：NaOEt → H3O+',
+              ),
+            ],
+          ),
+          throwsA(
+            isA<ChatFailure>().having(
+              (error) => error.message,
+              'message',
+              contains('原题图'),
+            ),
+          ),
+        );
+      },
+    );
+  });
+
   test('Completion accepts locally checked products and preserves unresolved slots', () async {
     const lactone = 'O=C1OCCC1';
     const grignard = 'c1ccccc1[Mg]Br';
