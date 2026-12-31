@@ -2,7 +2,7 @@
 
 Hexa 是面向 Android 和 iOS 的中文有机化学问答 App。
 
-开发协作者可从[当前进度与交接清单](docs/handoff.md)查看待办优先级、复现命令和发布验收条件。
+[多人协作](#多人协作) · [开发进度与路线图](docs/handoff.md) · [问题记录](ISSUES.md) · [化学评测与诊断](docs/chemistry-benchmark.md) · [历次验证](docs/validation-history.md)
 
 ## 运行
 
@@ -52,15 +52,33 @@ Android 和 iOS 常规构建使用同一套 MolParser-Mobile V2 权重和词表�
 - 路线详情使用平台页面过渡。历史底栏保留拖动返回，删除项收合后由相邻项目补位。
 - 展开说明时立即显示完整正文。回看旧消息时，新回答通过「查看新回复」提示。系统启用减弱动态效果时，空间动画跳到终态，加载保留静态状态提示。
 
+## 多人协作
+
+1. **认领任务**。先读 [开发交接](docs/handoff.md) 和 [开发约定](AGENTS.md)。在对应的 [GitHub Issue](https://github.com/YurinCCy/Hexa/issues) 留言说明负责人、改动范围和验收方法。小改动可直接在 PR 中说明。
+2. **创建分支**。从最新的 `main` 建分支，按用途使用 `feat/`、`fix/`、`test/` 或 `docs/` 前缀，例如 `test/r05-stereo-cases`。每次提交聚焦一项改动，标题说明改了什么。
+3. **提交 PR**。向 `main` 发起 Pull Request，关联 Issue 或路线图编号，写明改动原因、[检查结果](#检查)和未验证项。化学规则改动附正确与错误对照，涉及绘图生成器时一并提交打包资产。
+4. **评审与合并**。请另一位协作者或维护者评审，处理反馈并确认 `Offline checks` 通过后再合并。合并后更新任务状态，涉及开发计划或实验结论时同步交接页和验证记录。
+
+默认使用离线样本。真实 API 调用和私人题图使用须事先获得授权。不要在提交、Issue 或 PR 中附上密钥、签名文件、私人原图或未脱敏的日志。
+
 ## 检查
 
-```sh
-flutter pub get
-flutter analyze
-flutter test
+在仓库根目录运行以下命令。Flutter 和 Node.js 版本见 [CI 配置](.github/workflows/ci.yml)。首次安装依赖需要访问软件包源。缓存齐全后，可以为依赖安装命令加上 `--offline`。
+
+```text
+flutter pub get --enforce-lockfile
+npm ci --no-audit --prefix tools/chemistry
+npm run build --prefix tools/chemistry
+git diff --exit-code --stat HEAD -- assets/chemistry/
+git ls-files --others --exclude-standard -- assets/chemistry/
+npm test --prefix tools/chemistry
+flutter analyze --no-pub
+flutter test --no-pub
 ```
 
-绘图资源随 App 分发。修改 `tools/chemistry/depict.js` 后，运行 `npm ci --prefix tools/chemistry` 和 `npm run build --prefix tools/chemistry` 重新生成 App 资产。OpenChemLib 使用 BSD 3-Clause 许可，见 [随包许可](assets/chemistry/OpenChemLib.LICENSE)。
+资产一致性检查通过时，`git diff` 返回 0，`git ls-files` 无输出。
+
+修改生成器后请一并提交对应的 `assets/chemistry/` 打包文件。OpenChemLib 使用 BSD 3-Clause 许可，见 [随包许可](assets/chemistry/OpenChemLib.LICENSE)。
 
 应用图标使用蓝底白色六元环。修改图标时，用安装了 Pillow 的 Python 运行 `python tools/icons/generate_launcher_icons.py` 更新 Android 旧版和 iOS 的 PNG，并同步 Android 自适应图标的 `launcher_ring.xml` 与 `launcher_colors.xml`。 [Android 自适应图标](https://developer.android.com/develop/ui/compose/system/icon_design_adaptive) · [Apple 图标资源](https://developer.apple.com/documentation/xcode/configuring-your-app-icon)
 
@@ -102,35 +120,3 @@ flutter build ios --release --no-codesign
 用 Xcode 打开 `ios/Runner.xcworkspace`。目标系统为 iOS 15.0 或更新版本，签名后可构建安装包。
 
 发布前在 Xcode 的 Runner 测试方案中运行离线识别测试，并在 iPhone 上开启飞行模式，通过附件菜单和「修正结构」各核对一个分子。确认选区只在本机处理，确认的 SMILES 能正常添加到草稿或回填对应端点。
-
-## 复现实测和离线对照
-
-```sh
-node tools/chemistry/worksheet-benchmark.mjs
-node tools/chemistry/benchmark.mjs --molvec /path/to/molvec-0.9.8-jar-with-dependencies.jar
-node tools/chemistry/benchmark.mjs --image /path/to/molvec.jar /path/to/cropped-image.png
-node tools/chemistry/benchmark.mjs --predictions /path/to/predictions.json
-node tools/chemistry/grade-routes.mjs tools/chemistry/fixtures/chemistry-recorded-responses.json
-```
-
-MolVec 对照需要本机 Java 11 或更新版本，使用 [Maven Central 的 0.9.8 发布包](https://central.sonatype.com/artifact/gov.nih.ncats/molvec/0.9.8)。`--image` 从单结构裁剪图生成待确认 SMILES，可复制到 Hexa 中预览。`--predictions` 接受以样本 ID 为键的 JSON，每个值包含 `smiles`，可选填 `milliseconds`、`heapBytes` 或 `rssBytes`。评估分母包含所有参考样本，未运行的样本与运行后无法解析的样本分别统计。题图、结构参考和实测结果见 [审查报告](AUDIT.md)。
-
-可在各自隔离的 Python 3.10 环境中使用同一套裁剪和评分工具。DECIMER 2.8.1 从 `PYSTOW_HOME` 读取权重缓存，MolScribe 1.1.1 使用可信的本地权重及其声明兼容的 PyTorch。命令只在本机处理输入图。
-
-```sh
-python tools/chemistry/ocsr_benchmark.py decimer decimer-predictions.json
-python tools/chemistry/ocsr_benchmark.py molscribe molscribe-predictions.json --checkpoint /path/to/swin_base_char_aux_1m.pth
-python tools/chemistry/ocsr_benchmark.py decimer-hand-drawn hand-predictions.json --manifest tools/chemistry/fixtures/hand-drawn/manifest.json
-python tools/chemistry/ocsr_benchmark.py molparser-mobile-v2 mobile-predictions.json --checkpoint ./local-model-assets/ocsr
-node tools/chemistry/benchmark.mjs --predictions hand-predictions.json --manifest tools/chemistry/fixtures/hand-drawn/manifest.json
-```
-
-题图评测记录结构的连接与完整构型、错误放行和待核对。文字路线评测按同一套参考比较首尾与独立目标，单列未运行、失败、待核对、漏答、错误放行及 Token 缺失。条件、机理和后处理需要对照 [化学评分表](tools/chemistry/fixtures/chemistry-rubric.json) 逐项核查。可在结果 JSON 的各题写入 `review` 数组，按评分表顺序填 `pass` 或 `fail`，空项保持未核查。
-
-### 内部推理评测
-
-三种模式的文字题对照默认跳过。主动设置 `DEEPSEEK_API_KEY` 环境变量并执行下列命令，会向现有 DeepSeek 接口发送评分表中的 5 道文字题，每种模式各跑一轮，失败恢复可能增加请求。命令只读取仓库的题目，结果存到 `build/chemistry/`，包括每题的耗时和可用的 Token 数据。用本节的 `grade-routes.mjs` 命令读取生成的 JSON 可得到并列结果。
-
-```sh
-flutter test --no-pub --dart-define=HEXA_RUN_LIVE_BENCHMARK=true tools/chemistry/deepseek_benchmark.dart
-```
