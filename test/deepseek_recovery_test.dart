@@ -221,7 +221,8 @@ void main() {
       final answer = reply.answers.single;
       expect(answer.label, '15');
       if (shortChain || conflictingProduct) {
-        expect(answer.molecules, isEmpty);
+        expect(answer.molecules.map((m) => m.smiles), [formate, ester]);
+        expect(answer.molecules.map((m) => m.name), everyElement(contains('待核对')));
         expect(answer.blankNotes, hasLength(2));
         expect(answer.blankNotes, everyElement(isNotNull));
       } else {
@@ -229,6 +230,59 @@ void main() {
         expect(answer.blankNotes, isEmpty);
       }
       expect(checks > 0, !conflictingProduct);
+    });
+  }
+
+  for (final timeout in [true, false]) {
+    test('保留单空题待核对的讲解与结构（${timeout ? '辅助核验超时' : '数量不符'}）', () async {
+      final reply = await DeepSeekClient(
+        identifyMolecules: (smiles) async => smiles,
+        createClient: () => MockClient((request) async {
+          final messages = jsonDecode(request.body)['messages'] as List;
+          final system = messages.first['content'] as String;
+          if (system.contains('本轮只记录原题题号')) {
+            return _reply(jsonEncode({
+              'questions': [
+                {'label': '17', 'kind': 'completion', 'blanks': 1},
+              ],
+            }));
+          }
+          if (system.contains('独立核对这些题号对应的反应')) {
+            if (timeout) throw TimeoutException('reaction_evidence');
+            return _reply(jsonEncode({
+              'checks': [
+                {'question_id': '1', 'blanks': ['CCO']},
+              ],
+            }));
+          }
+          return _reply(jsonEncode({
+            'question_count': 1,
+            'answers': [
+              {
+                'label': '17',
+                'question_id': '1',
+                'kind': 'completion',
+                'markdown': '还原后生成乙醇。',
+                'molecules': [
+                  if (!timeout) {'name': '乙醛', 'smiles': 'CC=O'},
+                  {'name': '乙醇', 'smiles': 'CCO'},
+                ],
+              },
+            ],
+          }));
+        }),
+      ).answer(apiKey: 'fixture', messages: _worksheet());
+      final answer = reply.answers.single;
+      expect(answer.routeNote, contains('待核对'));
+      expect(answer.blankNotes.single,
+          contains(timeout ? '独立读图' : '题面 1 空，作答给了 2 个结构'));
+      final saved = QuestionAnswer.parse(answer.toJson())!;
+      expect(saved.text, '还原后生成乙醇。');
+      expect(saved.molecules.map((m) => m.smiles), [if (!timeout) 'CC=O', 'CCO']);
+      expect(saved.molecules.last.name, contains('待核对'));
+      final request = reply.toRequestJson(DateTime.now())['content'] as String;
+      expect(request, isNot(contains('乙醇')));
+      expect(request, isNot(contains('CCO')));
     });
   }
 
@@ -429,7 +483,7 @@ void main() {
         expect(checks, changeConditions ? 0 : greaterThan(0));
         if (changeConditions || wrongPair) {
           final message = changeConditions ? '箭头条件' : '反应物与已确认印刷产物';
-          expect(result.molecules, isEmpty);
+          expect(result.molecules.map((m) => m.smiles), [formate, second]);
           expect(result.blankNotes, [contains(message), contains(message)]);
         } else {
           expect(result.molecules.map((item) => item.smiles), [formate, ester]);
@@ -492,18 +546,18 @@ void main() {
         final result = reply.answers.single;
         expect(result.label, '16');
         if (missingBlanks) {
-          expect(result.molecules, isEmpty);
+          expect(result.molecules.map((m) => m.smiles), [cyclicEster, ketone]);
           expect(result.blankNotes, [contains('独立读图'), contains('独立读图')]);
           return;
         }
         if (wrongSource) {
-          expect(result.molecules, isEmpty);
+          expect(result.molecules.map((m) => m.smiles), [cyclicEster, ketone]);
           expect(result.blankNotes, everyElement(contains('未能核对已确认的起始物')));
           return;
         }
         expect(result.molecules.map((item) => item.smiles), [
           cyclicEster,
-          if (!wrongSecond) ketone,
+          wrongSecond ? 'O=C1CCCC1' : ketone,
         ]);
         expect(
           result.blankNotes,
@@ -710,7 +764,7 @@ void main() {
     final partial = reply.answers[1];
     expect(partial.blankNotes, [null, contains('未给出完整结构'), null]);
     expect(partial.molecules.map((item) => item.smiles), ['C', 'CCC']);
-    expect(partial.text, isEmpty);
+    expect(partial.text, '未经检查的解释。');
     expect(
       QuestionAnswer.parse(partial.toJson())?.blankNotes,
       partial.blankNotes,
@@ -4565,12 +4619,13 @@ void main() {
         );
         expect(reply.answers, hasLength(3));
         if (!validPass) {
-          expect(reply.answers[0].molecules, isEmpty);
+          expect(reply.answers[0].molecules.single.smiles, lactam5);
           expect(reply.answers[0].blankNotes.single, contains('矛盾'));
-          expect(reply.answers[1].molecules, isEmpty);
+          expect(reply.answers[1].molecules.single.name, contains('待核对'));
           expect(reply.answers[1].blankNotes.single, contains('Ph'));
           expect(diagnostics, contains('completion unexpanded_group'));
-          expect(reply.answers[2].molecules.map((m) => m.name), ['第 1 空 · ( a ) 2-苄基乙酰乙酸乙酯']);
+          expect(reply.answers[2].molecules.first.name, '第 1 空 · ( a ) 2-苄基乙酰乙酸乙酯');
+          expect(reply.answers[2].molecules.last.name, contains('待核对'));
           expect(reply.answers[2].blankNotes[0], isNull);
           expect(reply.answers[2].blankNotes[1], contains('不一致'));
         } else {

@@ -226,6 +226,14 @@ void main() {
         expect(prompt, contains(field));
       }
       if (kinds.contains('other') || kinds.contains('unknown')) {
+        final example = jsonDecode(
+          RegExp(r'填空项示例：(\{.*\})。').firstMatch(prompt)!.group(1)!,
+        ) as Map;
+        expect(example['blank_inputs'], [
+          ['C=C'],
+          [],
+        ]);
+        expect(example['molecules'], hasLength(example['blank_inputs'].length));
         for (final field in [
           '填空项示例',
           '机理项示例',
@@ -292,6 +300,8 @@ void main() {
       expect(result.answers, hasLength(kinds.length));
       expect(replay.answers.first.contains('electron_arrows'), !malformed);
       final retry = replay.answers.last + replay.instructions.last;
+      expect(replay.instructions.last, contains('molecules 长度必须等于题面空位数'));
+      expect(replay.instructions.last, contains('不要包含题面已给出的起始物'));
       expect(retry, contains('blank_inputs'));
       expect(retry, isNot(contains('electron_arrows')));
       expect(retry, isNot(contains('路线')));

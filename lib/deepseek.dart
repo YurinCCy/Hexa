@@ -247,14 +247,16 @@ class QuestionAnswer {
 
   Map<String, Object?> toJson({bool includeReviewCandidates = true}) => {
     'label': label,
-    'markdown': text,
+    'markdown': includeReviewCandidates || blankNotes.isEmpty ? text : '',
     'route': needsRouteReview ? null : route?.toJson(),
     if (synthesis) 'synthesis': true,
     if (routeNote.isNotEmpty) 'route_note': routeNote,
     if (blankNotes.isNotEmpty) 'blank_notes': blankNotes,
     if (includeReviewCandidates && reviewCandidates != null)
       'review_candidates': reviewCandidates!.toJson(),
-    if (!needsRouteReview && molecules.isNotEmpty)
+    if (!needsRouteReview &&
+        molecules.isNotEmpty &&
+        (includeReviewCandidates || blankNotes.isEmpty))
       'molecules': [for (final molecule in molecules) molecule.toJson()],
     if (electronArrows.isNotEmpty)
       'electron_arrows': [
@@ -835,7 +837,7 @@ $_specifiedMaterialsRule
 $_configurationFields
 $_batchFields
 示例：{"question_count":2,"answers":[{"question_id":"1","label":"六、1","synthesis":true,"source_start":"C=C","source_target":"CCO","route":{"start":{"name":"乙烯","smiles":"C=C"},"steps":[{"reaction":"水合","conditions":"","product":{"name":"乙醇","smiles":"CCO"}}]},"markdown":"第一小题解析。","molecules":[],"route_note":""},{"question_id":"2","label":"六、2","synthesis":false,"route":null,"markdown":"第二小题解析。","molecules":[],"route_note":""}],"markdown":""}
-填空项示例：{"question_id":"3","label":"18","kind":"completion","synthesis":false,"route":null,"markdown":"说明各空对应的反应。","molecules":[{"name":"(a) 乙醇","smiles":"CCO"},{"name":"(b) 乙醛","smiles":"CC=O"}]}。
+填空项示例：{"question_id":"3","label":"18","kind":"completion","synthesis":false,"route":null,"markdown":"题面给出的乙烯水合得到乙醇，乙醇再氧化得到乙醛。","molecules":[{"name":"(a) 乙醇","smiles":"CCO"},{"name":"(b) 乙醛","smiles":"CC=O"}],"blank_inputs":[["C=C"],[]]}。
 机理项示例：{"question_id":"4","label":"五、1","kind":"mechanism","synthesis":false,"route":null,"markdown":"水进攻质子，形成水合氢离子。","source_starting_materials":[{"name":"水","smiles":"O"}],"source_target":"[OH3+]","electron_arrows":[{"from":"水的氧原子孤对电子","to":"质子"}]}。实际机理逐条给出全部必要电子转移，酸碱平衡不另建 route。
 ''';
 
@@ -1551,7 +1553,6 @@ stereo_unclear 在看到楔键或构型标记但无法辨认时填 true；清晰
         : expected is List && expected.length <= 6
         ? expected.length
         : answer.molecules.length;
-    final molecules = <MoleculeStructure>[];
     final notes = <String?>[];
     String? previous;
     var candidates = answer.molecules;
@@ -1648,10 +1649,10 @@ stereo_unclear 在看到楔键或构型标记但无法辨认时填 true；清晰
         ?previous,
       };
       final issue =
-          confirmedIssue ??
-          (!ordered
-              ? '作答的结构数量与题面空位数不符。'
-              : formylation && formylationPair != true
+          !ordered
+          ? '题面 $count 空，作答给了 ${candidates.length} 个结构。'
+          : confirmedIssue ??
+              (formylation && formylationPair != true
               ? formylationPair == false
                     ? '这组反应物与$productBasis的碳链或甲酰化结构不符。'
                     : '暂未能依据$productBasis核对这组反应物。'
@@ -1670,15 +1671,6 @@ stereo_unclear 在看到楔键或构型标记但无法辨认时填 true；清晰
                 ));
       notes.add(issue);
       previous = issue == null ? actual : null;
-      if (issue == null && molecule != null) {
-        molecules.add(
-          MoleculeStructure(
-            '第 ${index + 1} 空 · ${molecule.name}',
-            molecule.smiles,
-            components: molecule.components,
-          ),
-        );
-      }
     }
     if (count > 0 && notes.every((note) => note == null)) {
       return identical(candidates, answer.molecules)
@@ -1687,9 +1679,21 @@ stereo_unclear 在看到楔键或构型标记但无法辨认时填 true；清晰
     }
     return QuestionAnswer(
       question.label,
-      '',
-      molecules: molecules,
-      routeNote: count == 0 ? '暂未读到可核对的填空位置。' : '部分填空待核对。',
+      answer.text,
+      molecules: [
+        for (final (index, molecule) in candidates.indexed)
+          if (molecule.species.any((item) => item.smiles != null))
+            MoleculeStructure(
+              [
+                if (ordered) '第 ${index + 1} 空',
+                if (!ordered || notes[index] != null) '待核对',
+                molecule.name,
+              ].join(' · '),
+              molecule.smiles,
+              components: molecule.components,
+            ),
+      ],
+      routeNote: count == 0 ? '填空待核对，暂未读到填空位置。' : '部分填空待核对。',
       blankNotes: notes,
     );
   }
@@ -2743,16 +2747,8 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。未通过的检查：$no
                   if (attempt > 0 && disagreements.isNotEmpty)
                     '以下小题需要重新沿原图核对题型、结构和反应条件：${jsonEncode(disagreements)}。若仍无法确定，${routes ? '路线题用 route_note，其他题用 structure_note' : '用 structure_note'}。',
                   if (attempt > 0 &&
-                      questions.any(
-                        (item) =>
-                            item.kind == 'completion' &&
-                            missing.any(
-                              (label) =>
-                                  _questionKey(label) ==
-                                  _questionKey(item.label),
-                            ),
-                      ))
-                    '若为填空题，请保持印刷顺序并返回与 molecules 等长的 blank_inputs。',
+                      (kinds == null || kinds.contains('completion')))
+                    '若为填空题，molecules 长度必须等于题面空位数，按印刷顺序每空一项，不要包含题面已给出的起始物。返回与 molecules 等长的 blank_inputs。',
                   if (scopedRetry) '只返回本次列出的待补小题。按原题号和目标序号定位。分别判断每个结构，保留实线楔键、虚线楔键和明确印出的 R/S 构型。',
                   if (useRetryDetails) '可用左右分栏逐一核对结构。',
                   if (attempt > 0 && confirmation != null)
@@ -3032,8 +3028,13 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。未通过的检查：$no
                 disagreements[key] = details.isNotEmpty
                     ? details
                     : checked.routeNote;
+                int verified(QuestionAnswer item) =>
+                    item.blankNotes.where((note) => note == null).length;
                 if (previous == null ||
-                    checked.molecules.length >= previous.molecules.length) {
+                    verified(checked) > verified(previous) ||
+                    (verified(checked) == verified(previous) &&
+                        checked.molecules.length >= previous.molecules.length &&
+                        (checked.text.isNotEmpty || previous.text.isEmpty))) {
                   best[key] = checked;
                 }
               }
@@ -5421,7 +5422,8 @@ ${attempt == 0 ? '' : '上次没有可展示的路线。未通过的检查：$no
       answers: [
         for (final entry in order.entries)
           if (disagreements[entry.key] case final note?)
-            answers[entry.key]?.blankNotes.isNotEmpty == true
+            references[entry.key]?.kind == 'completion' &&
+                    answers.containsKey(entry.key)
                 ? answers[entry.key]!
                 : QuestionAnswer(
                     entry.value,
